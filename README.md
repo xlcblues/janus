@@ -6,6 +6,15 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M22：真实听力导入与流式 AI 回复（进行中）。**
+
+M22 新增并验收：
+
+- 真实听力导入：选择本地音频（MP3 / AAC / M4A / WAV / FLAC / OGG）、离线解码（symphonia 统一 16kHz 单声道 PCM）、Whisper 自动切句（毫秒级时间戳）、导入后自动刷新目录并进入逐句播放 / 听写；
+- 流式 LLM 回复：AI 对话升级为 SSE 流式（`stream_chat_completion` 逐 token 解析、Tauri `Channel` 实时推送对话页增量渲染）；「停止生成」通过生成计数器取消在途请求，中断后已生成内容仍持久化并保留在消息流中；
+- 回归：Rust 95 项单元 / 集成测试（新增流式解析 / 取消 / 错误映射用例）+ 前端 29 项测试全绿，`cargo test`、`pnpm test`、`pnpm typecheck` 通过。
+
+
 **M21：自定义词库导入与词书管理。**
 
 M21 新增并验收：
@@ -299,7 +308,7 @@ Janus/
 
 ## 下一步：M22（进行中）
 
-M22 真实听力音频导入（选择本地音频、离线解码、Whisper 自动切句、逐句播放/听写）已完成；剩余：流式 ASR/LLM 与 TTS、语音打断、发音评分（音素/韵律）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
+M22 真实听力音频导入（选择本地音频、离线解码、Whisper 自动切句、逐句播放/听写）与流式 LLM 文字回复（SSE 逐 token 渲染、可中断、部分内容保留）已完成；剩余：流式 ASR/LLM 语音链路（流式 ASR、TTS、语音打断）、发音评分（音素/韵律）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
 
 ## 设计边界
 
@@ -310,5 +319,5 @@ M22 真实听力音频导入（选择本地音频、离线解码、Whisper 自�
 
 ## 验证状态
 
-截至 2026-11-29，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 89 项 + 前端 28 项）。
+截至 2026-11-29，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 95 项 + 前端 29 项）。
 

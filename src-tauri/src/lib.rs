@@ -11,6 +11,7 @@ use crate::asr::AsrEngine;
 use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, WebviewWindow};
 
@@ -26,6 +27,9 @@ struct AppState {
     model_path: Option<PathBuf>,
     model_error: Option<String>,
     reminder: Arc<Mutex<db::ReminderSettings>>,
+    /// Generation counter bumped by `cancel_conversation_stream`; an in-flight
+    /// stream compares its start value to detect cancellation.
+    stream_generation: Arc<AtomicU64>,
 }
 
 fn desktop_error(error: tauri::Error) -> String {
@@ -584,6 +588,26 @@ fn end_conversation(
     })
 }
 
+/// Build the role-playing system prompt for a conversation scene.
+fn build_conversation_system_prompt(scene: &db::ConversationScene) -> String {
+    format!(
+        "You are a role-playing English conversation partner. Stay in character and never break immersion.\n\
+         Scene title: {title}\nScene goal: {goal}\nYour role: {role}\nLearner goal: {user_goal}\n\
+         Target vocabulary: {target_words}\nCEFR level: {level}\n\n\
+         Rules:\n\
+         - Reply naturally in English with 1-3 short sentences (shorter for lower levels).\n\
+         - Move the conversation forward; ask a follow-up question when appropriate.\n\
+         - If the learner's message is unclear, ask a clarifying question instead of guessing.\n\
+         - Do not provide corrections here; corrections are handled separately.",
+        title = scene.title,
+        goal = scene.goal,
+        role = scene.role,
+        user_goal = scene.user_goal,
+        target_words = scene.target_words,
+        level = scene.level,
+    )
+}
+
 /// Send one user turn: build the scene prompt + history, call the LLM, and
 /// persist the turn atomically. The reply is returned immediately; a
 /// lightweight correction pass runs separately via
@@ -615,22 +639,7 @@ async fn send_conversation_message(
                 .to_string(),
         );
     }
-    let system_prompt = format!(
-        "You are a role-playing English conversation partner. Stay in character and never break immersion.\n\
-         Scene title: {title}\nScene goal: {goal}\nYour role: {role}\nLearner goal: {user_goal}\n\
-         Target vocabulary: {target_words}\nCEFR level: {level}\n\n\
-         Rules:\n\
-         - Reply naturally in English with 1-3 short sentences (shorter for lower levels).\n\
-         - Move the conversation forward; ask a follow-up question when appropriate.\n\
-         - If the learner's message is unclear, ask a clarifying question instead of guessing.\n\
-         - Do not provide corrections here; corrections are handled separately.",
-        title = scene.title,
-        goal = scene.goal,
-        role = scene.role,
-        user_goal = scene.user_goal,
-        target_words = scene.target_words,
-        level = scene.level,
-    );
+    let system_prompt = build_conversation_system_prompt(&scene);
     let mut messages = vec![llm::ChatMessage {
         role: "system".to_string(),
         content: system_prompt,
@@ -658,6 +667,126 @@ async fn send_conversation_message(
     with_db_write(state.inner(), |conn| {
         db::record_conversation_turn(conn, session_id, &trimmed, &reply.content, reply.latency_ms)
     })
+}
+
+/// Incrementally streamed text chunk from the assistant reply.
+#[derive(Clone, serde::Serialize)]
+struct ConversationStreamDelta {
+    delta: String,
+}
+
+/// Result of a streamed turn: the persisted messages plus whether the reply
+/// was interrupted (cancelled by the learner or cut off by a stream failure).
+#[derive(serde::Serialize)]
+struct StreamedTurnResult {
+    #[serde(flatten)]
+    turn: db::ConversationTurnResult,
+    interrupted: bool,
+}
+
+/// Send a message and stream the assistant reply token-by-token over
+/// `on_event`. The turn is persisted when the stream finishes; if the learner
+/// cancels (`cancel_conversation_stream`) or the stream fails after partial
+/// output, whatever was generated is still saved so the conversation stays
+/// coherent and `interrupted` is set accordingly.
+#[tauri::command]
+async fn stream_conversation_message(
+    state: tauri::State<'_, AppState>,
+    session_id: i64,
+    content: String,
+    on_event: tauri::ipc::Channel<ConversationStreamDelta>,
+) -> Result<StreamedTurnResult, String> {
+    let trimmed = content.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("消息内容为空，请输入或录制语音后再发送。".to_string());
+    }
+    let (settings, scene, history) = with_db_read(state.inner(), |conn| {
+        let settings = db::get_conversation_settings(conn)?;
+        let scene = db::get_conversation_scene_by_session(conn, session_id)?;
+        let history = db::get_conversation_history(conn, session_id)?;
+        Ok((settings, scene, history))
+    })?;
+    let config = llm::LlmConfig {
+        base_url: settings.base_url.trim().to_string(),
+        api_key: settings.api_key.trim().to_string(),
+        model: settings.model.trim().to_string(),
+    };
+    if config.base_url.is_empty() || config.api_key.is_empty() || config.model.is_empty() {
+        return Err(
+            "尚未配置 AI 对话服务：请先在“对话设置”中填写 Base URL、API Key 与模型名称。"
+                .to_string(),
+        );
+    }
+    let mut messages = vec![llm::ChatMessage {
+        role: "system".to_string(),
+        content: build_conversation_system_prompt(&scene),
+    }];
+    for message in &history {
+        if message.role == "user" || message.role == "assistant" {
+            messages.push(llm::ChatMessage {
+                role: message.role.clone(),
+                content: message.content.clone(),
+            });
+        }
+    }
+    messages.push(llm::ChatMessage {
+        role: "user".to_string(),
+        content: trimmed.clone(),
+    });
+
+    let stream_generation = state.stream_generation.clone();
+    let started_generation = stream_generation.load(Ordering::SeqCst);
+    let should_cancel = move || stream_generation.load(Ordering::SeqCst) != started_generation;
+
+    let (reply_result, partial) = tauri::async_runtime::spawn_blocking(move || {
+        let mut partial = String::new();
+        let mut on_delta = |delta: &str| {
+            partial.push_str(delta);
+            let _ = on_event.send(ConversationStreamDelta {
+                delta: delta.to_string(),
+            });
+        };
+        let result =
+            llm::stream_chat_completion(&config, &messages, 300, &should_cancel, &mut on_delta);
+        (result, partial)
+    })
+    .await
+    .map_err(|error| format!("AI 流式回复任务执行失败：{error}"))?;
+
+    match reply_result {
+        Ok(reply) => {
+            if reply.cancelled && partial.trim().is_empty() {
+                return Err("回复已取消。".to_string());
+            }
+            let text = if reply.cancelled { partial } else { reply.content };
+            let turn = with_db_write(state.inner(), |conn| {
+                db::record_conversation_turn(conn, session_id, &trimmed, &text, reply.latency_ms)
+            })?;
+            Ok(StreamedTurnResult {
+                turn,
+                interrupted: reply.cancelled,
+            })
+        }
+        Err(message) => {
+            if partial.trim().is_empty() {
+                return Err(message);
+            }
+            let turn = with_db_write(state.inner(), |conn| {
+                db::record_conversation_turn(conn, session_id, &trimmed, &partial, 0)
+            })?;
+            Ok(StreamedTurnResult {
+                turn,
+                interrupted: true,
+            })
+        }
+    }
+}
+
+/// Cancel the in-flight streaming reply. The next delta poll notices the
+/// generation bump and stops reading; partial content is preserved.
+#[tauri::command]
+fn cancel_conversation_stream(state: tauri::State<'_, AppState>) {
+    state.stream_generation.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Run the best-effort grammar/naturalness pass on a user message and store
@@ -899,6 +1028,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
                 model_path,
                 model_error,
                 reminder: reminder.clone(),
+                stream_generation: Arc::new(AtomicU64::new(0)),
             });
             reminder::start_reminder_scheduler(app.handle().clone(), reminder);
             Ok(())
@@ -953,6 +1083,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             get_conversation_stats,
             end_conversation,
             send_conversation_message,
+            stream_conversation_message,
+            cancel_conversation_stream,
             analyze_conversation_correction,
             transcribe_speech,
             get_today_progress,

@@ -67,6 +67,9 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [streamingText, setStreamingText] = useState<string | null>(null);
+  const [streamingUserText, setStreamingUserText] = useState<string | null>(null);
+  const streamingRef = useRef<string>("");
   const [pendingCorrections, setPendingCorrections] = useState<number[]>([]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -222,17 +225,35 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     if (!content || !session || sending) return;
     setSending(true);
     setNotice(null);
+    streamingRef.current = "";
+    setStreamingText("");
+    setStreamingUserText(content);
     try {
-      const result = await api.sendConversationMessage(session.id, content);
+      const result = await api.streamConversationMessage(session.id, content, (delta) => {
+        streamingRef.current += delta;
+        setStreamingText(streamingRef.current);
+      });
       setMessages((prev) => [...prev, result.user_message, result.assistant_message]);
       setDraft("");
       setSession((prev) => (prev ? { ...prev, turn_count: result.turn_count } : prev));
+      if (result.interrupted) {
+        setNotice("回复生成已中断，已保留已生成的内容。");
+      }
       void analyzeTurn(result.user_message);
     } catch (error) {
       setNotice(toUserMessage(error));
     } finally {
       setSending(false);
+      setStreamingText(null);
+      setStreamingUserText(null);
+      streamingRef.current = "";
     }
+  };
+
+  const handleCancelReply = () => {
+    void api.cancelConversationStream().catch(() => {
+      setNotice("取消失败，请稍后重试。");
+    });
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -510,15 +531,42 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
                 </div>
               );
             })}
-            {sending ? (
-              <div className="conversation-bubble assistant">
-                <div className="conversation-bubble-meta">
-                  <span>{activeScene?.title ?? "AI"}</span>
+            {sending && streamingUserText !== null ? (
+              <>
+                <div className="conversation-bubble user">
+                  <div className="conversation-bubble-meta">
+                    <span>我</span>
+                  </div>
+                  <p className="conversation-bubble-text">{streamingUserText}</p>
                 </div>
-                <p className="conversation-bubble-text typing">
-                  <Loader2 size={12} className="spin" /> 正在思考…
-                </p>
-              </div>
+                <div className="conversation-bubble assistant">
+                  <div className="conversation-bubble-meta">
+                    <span>{activeScene?.title ?? "AI"}</span>
+                  </div>
+                  <p
+                    className={
+                      streamingText
+                        ? "conversation-bubble-text streaming"
+                        : "conversation-bubble-text typing"
+                    }
+                  >
+                    {streamingText ? (
+                      streamingText
+                    ) : (
+                      <>
+                        <Loader2 size={12} className="spin" /> 正在生成回复…
+                      </>
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    className="conversation-streaming-stop"
+                    onClick={handleCancelReply}
+                  >
+                    <Square size={12} /> 停止生成
+                  </button>
+                </div>
+              </>
             ) : null}
             <div ref={chatEndRef} />
           </div>

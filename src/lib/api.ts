@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./desktop";
 
 /** 浏览器预览模式下提示文案：不伪造数据，只说明数据不可用。 */
@@ -251,6 +251,17 @@ export interface ConversationTurnResult {
   user_message: ConversationMessage;
   assistant_message: ConversationMessage;
   turn_count: number;
+}
+
+/** One incremental text chunk pushed from Rust during a streamed reply. */
+export interface ConversationStreamDelta {
+  delta: string;
+}
+
+/** Result of a streamed turn: `interrupted` is true when the reply was
+ * cancelled or cut off after partial output was generated. */
+export interface StreamedTurnResult extends ConversationTurnResult {
+  interrupted: boolean;
 }
 
 export interface SceneUsage {
@@ -607,6 +618,20 @@ export const api = {
     invokeCommand<ConversationSessionSummary>("end_conversation", { sessionId }),
   sendConversationMessage: (sessionId: number, content: string) =>
     invokeCommand<ConversationTurnResult>("send_conversation_message", { sessionId, content }),
+  streamConversationMessage: (
+    sessionId: number,
+    content: string,
+    onDelta: (delta: string) => void,
+  ) => {
+    const channel = new Channel<ConversationStreamDelta>();
+    channel.onmessage = (message) => onDelta(message.delta);
+    return invokeCommand<StreamedTurnResult>("stream_conversation_message", {
+      sessionId,
+      content,
+      onEvent: channel,
+    });
+  },
+  cancelConversationStream: () => invokeCommand<void>("cancel_conversation_stream"),
   analyzeConversationCorrection: (sessionId: number, messageId: number) =>
     invokeCommand<Correction | null>("analyze_conversation_correction", { sessionId, messageId }),
   transcribeSpeech: (wav: number[]) => invokeCommand<Transcript>("transcribe_speech", { wav }),

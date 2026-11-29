@@ -1,0 +1,195 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConversationPage } from "./ConversationPage";
+import { api } from "../lib/api";
+import type {
+  ConversationMessage,
+  ConversationScene,
+  ConversationSessionSummary,
+  ConversationSettings,
+  ConversationStats,
+  StreamedTurnResult,
+} from "../lib/api";
+
+vi.mock("../lib/desktop", () => ({
+  isTauriRuntime: true,
+}));
+
+vi.mock("../lib/recorder", () => ({
+  useRecorder: () => ({
+    recording: false,
+    result: null,
+    error: null,
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockReturnValue(null),
+    cancel: vi.fn(),
+    clearError: vi.fn(),
+  }),
+}));
+
+vi.mock("../lib/api", () => ({
+  PREVIEW_MESSAGE: "当前为浏览器预览模式",
+  emptyConversationSettings: { base_url: "", api_key: "", model: "" },
+  emptyConversationStats: {
+    total_sessions: 0,
+    total_turns: 0,
+    today_sessions: 0,
+    today_turns: 0,
+    recent_scenes: [],
+  },
+  toUserMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  api: {
+    getConversationScenes: vi.fn(),
+    getConversationSessions: vi.fn(),
+    getConversationStats: vi.fn(),
+    getConversationSettings: vi.fn(),
+    getMicrophoneSettings: vi.fn(),
+    startConversation: vi.fn(),
+    getConversationHistory: vi.fn(),
+    endConversation: vi.fn(),
+    streamConversationMessage: vi.fn(),
+    cancelConversationStream: vi.fn().mockResolvedValue(undefined),
+    analyzeConversationCorrection: vi.fn(),
+    transcribeSpeech: vi.fn(),
+    testConversationConnection: vi.fn(),
+    saveConversationSettings: vi.fn(),
+  },
+}));
+
+const settings: ConversationSettings = {
+  base_url: "https://api.example.com/v1",
+  api_key: "sk-test",
+  model: "gpt-test",
+};
+
+const stats: ConversationStats = {
+  total_sessions: 1,
+  total_turns: 2,
+  today_sessions: 1,
+  today_turns: 2,
+  recent_scenes: [],
+};
+
+const scene: ConversationScene = {
+  id: 1,
+  title: "机场问路",
+  goal: "练习问路与指路表达",
+  role: "机场工作人员",
+  user_goal: "问清到达登机口的路线",
+  target_words: "gate, terminal",
+  level: "A2",
+  greeting: "Hello! How can I help you today?",
+  lang: "en",
+};
+
+const session: ConversationSessionSummary = {
+  id: 7,
+  scene_id: 1,
+  scene_title: "机场问路",
+  started_at: 1700000000,
+  ended_at: null,
+  turn_count: 0,
+  summary: "",
+  message_count: 1,
+};
+
+const greeting: ConversationMessage = {
+  id: 1,
+  session_id: 7,
+  role: "assistant",
+  content: "Hello! How can I help you today?",
+  correction: null,
+  latency_ms: 0,
+  created_at: 1700000000,
+};
+
+beforeEach(() => {
+  cleanup();
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.clearAllMocks();
+  localStorage.clear();
+  vi.mocked(api.getConversationScenes).mockResolvedValue([scene]);
+  vi.mocked(api.getConversationSessions).mockResolvedValue([session]);
+  vi.mocked(api.getConversationStats).mockResolvedValue(stats);
+  vi.mocked(api.getConversationSettings).mockResolvedValue(settings);
+  vi.mocked(api.getMicrophoneSettings).mockResolvedValue({ device_id: "", device_label: "" });
+  vi.mocked(api.startConversation).mockResolvedValue({ session, greeting });
+  vi.mocked(api.getConversationHistory).mockResolvedValue([greeting]);
+  vi.mocked(api.analyzeConversationCorrection).mockResolvedValue(null);
+});
+
+describe("ConversationPage streaming", () => {
+  it("streams assistant reply deltas, supports cancellation, and keeps partial content", async () => {
+    let onDelta: ((delta: string) => void) | undefined;
+    let resolveStream: ((result: StreamedTurnResult) => void) | undefined;
+    vi.mocked(api.streamConversationMessage).mockImplementation(
+      (_sessionId: number, _content: string, callback: (delta: string) => void) => {
+        onDelta = callback;
+        return new Promise((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+    );
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+
+    // 选择场景并开始对话
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+
+    // 输入消息并发送
+    const input = await screen.findByPlaceholderText(/输入英文/);
+    fireEvent.change(input, { target: { value: "Excuse me, where is gate 12?" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送/ }));
+
+    // 流式进行中：用户气泡 + 生成中提示 + 停止按钮
+    expect(await screen.findByText(/正在生成回复/)).toBeInTheDocument();
+    expect(screen.getAllByText("Excuse me, where is gate 12?").length).toBeGreaterThan(0);
+    const stopButton = screen.getByRole("button", { name: /停止生成/ });
+    expect(stopButton).toBeInTheDocument();
+
+    // 逐段推送增量文本
+    act(() => {
+      onDelta!("Hi there");
+      onDelta!("! Gate 12 is this");
+      onDelta!(" way.");
+    });
+    expect(await screen.findByText(/Hi there! Gate 12 is this way/)).toBeInTheDocument();
+
+    // 点击停止 → 通知后端取消
+    fireEvent.click(stopButton);
+    expect(api.cancelConversationStream).toHaveBeenCalledTimes(1);
+
+    // 后端返回中断结果，已生成内容应保留在消息流中
+    const userMessage: ConversationMessage = {
+      id: 2,
+      session_id: 7,
+      role: "user",
+      content: "Excuse me, where is gate 12?",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    const assistantMessage: ConversationMessage = {
+      id: 3,
+      session_id: 7,
+      role: "assistant",
+      content: "Hi there! Gate 12 is this way.",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    act(() => {
+      resolveStream!({
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        turn_count: 1,
+        interrupted: true,
+      });
+    });
+
+    expect(await screen.findByText(/回复生成已中断/)).toBeInTheDocument();
+    expect(screen.getAllByText("Hi there! Gate 12 is this way.").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /停止生成/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在生成回复/)).not.toBeInTheDocument();
+  });
+});

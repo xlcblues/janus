@@ -1886,6 +1886,33 @@
   font-size: 12px;
 }
 
+.conversation-bubble-text.streaming {
+  color: var(--text);
+  font: 400 13px/20px var(--font-reading);
+}
+
+.conversation-streaming-stop {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-3);
+  font: 500 11px/16px var(--font-ui);
+  cursor: pointer;
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+
+.conversation-streaming-stop:hover {
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
 /* ---- 纠错卡片 ---- */
 
 .conversation-correction {

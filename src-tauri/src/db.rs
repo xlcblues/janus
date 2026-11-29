@@ -2407,6 +2407,35 @@ pub fn get_dictation_stats(conn: &Connection) -> Result<DictationStats, AppError
     })
 }
 
+/// Import a real listening clip (M22): creates an `import`-source clip plus
+/// one segment per recognized sentence. The caller has already decoded and
+/// transcribed the audio; this function only persists the metadata and the
+/// segment timestamps returned by Whisper.
+pub fn import_real_audio_clip(
+    conn: &mut Connection,
+    title: &str,
+    file_name: &str,
+    duration_ms: i64,
+    segments: &[(String, i64, i64)],
+) -> Result<ListeningClip, AppError> {
+    let now = now_secs();
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO listening_clips (title, lang, source, file_name, duration_ms, segment_count, created_at)
+         VALUES (?1, 'en', 'import', ?2, ?3, ?4, ?5)",
+        params![title, file_name, duration_ms, segments.len() as i64, now],
+    )?;
+    let clip_id = tx.last_insert_rowid();
+    for (index, (text, start_ms, end_ms)) in segments.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO listening_segments (clip_id, seq, text_en, text_zh, start_ms, end_ms)
+             VALUES (?1, ?2, ?3, '', ?4, ?5)",
+            params![clip_id, (index + 1) as i64, text, start_ms, end_ms],
+        )?;
+    }
+    tx.commit()?;
+    Ok(get_listening_detail(conn, clip_id)?.clip)
+}
 /// Delete a listening clip (cascades segments and dictation attempts). Seed
 /// clips are tombstoned so the next startup does not resurrect them.
 pub fn delete_seed_audio(conn: &mut Connection, clip_id: i64) -> Result<DeleteResult, AppError> {
@@ -3917,6 +3946,67 @@ mod tests {
         assert_eq!(detail.segments.len(), 1);
         assert_eq!(detail.segments[0].text_en, detail.clip.title);
         assert_eq!(detail.segments[0].end_ms, detail.clip.duration_ms);
+    }
+
+    #[test]
+    fn import_real_audio_creates_clip_with_segments() {
+        let mut conn = test_conn();
+        let segments = vec![
+            ("Good morning everyone.".to_string(), 0, 1500),
+            ("Today we talk about the weather.".to_string(), 1500, 4200),
+            ("It looks like rain.".to_string(), 4200, 6100),
+        ];
+        let clip = import_real_audio_clip(&mut conn, "晨间广播", "import-1.mp3", 6100, &segments).unwrap();
+        assert_eq!(clip.source, "import");
+        assert_eq!(clip.file_name, "import-1.mp3");
+        assert_eq!(clip.duration_ms, 6100);
+        assert_eq!(clip.segment_count, 3);
+
+        let detail = get_listening_detail(&conn, clip.id).unwrap();
+        assert_eq!(detail.segments.len(), 3);
+        assert_eq!(detail.segments[0].text_en, "Good morning everyone.");
+        assert_eq!(detail.segments[0].start_ms, 0);
+        assert_eq!(detail.segments[1].end_ms, 4200);
+        assert_eq!(detail.segments[2].text_en, "It looks like rain.");
+        // Imported clips appear in the catalog with a resolvable path.
+        let dir = std::env::temp_dir().join(format!("janus-import-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = get_audio_catalog(&conn, &dir).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].source, "import");
+        assert!(catalog[0].file_path.ends_with("import-1.mp3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_imported_audio_removes_clip_without_tombstone() {
+        let mut conn = test_conn();
+        // Seed clips are inserted at startup (ids 1..=20); imports follow after.
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        let clip = import_real_audio_clip(
+            &mut conn,
+            "访谈节选",
+            "import-2.m4a",
+            3000,
+            &[("Hello there.".to_string(), 0, 3000)],
+        )
+        .unwrap();
+        // Re-running the seed step must not resurrect an imported clip.
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        let result = delete_seed_audio(&mut conn, clip.id).unwrap();
+        assert_eq!(result.file_name, "import-2.m4a");
+        assert!(get_listening_detail(&conn, clip.id).is_err());
+        // Imported clips are hard-deleted: only the 20 seed clips remain.
+        let clips: i64 = conn
+            .query_row("SELECT COUNT(*) FROM listening_clips", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(clips, 20);
+        // Re-seeding after deletion must not bring the import back either.
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        let clips_again: i64 = conn
+            .query_row("SELECT COUNT(*) FROM listening_clips", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(clips_again, 20);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //!
 //! Uses whisper.cpp through whisper-rs 0.16 with the bundled tiny.en model.
 //! Heavy inference runs on a blocking thread pool, never on the UI thread.
+//! Since M22 the engine also exposes per-segment timestamps so imported
+//! listening audio can be auto-segmented for dictation.
 
 use std::path::Path;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
@@ -22,6 +24,23 @@ pub struct Transcription {
     pub low_confidence: bool,
 }
 
+/// One recognized segment with its time span. Timestamps come from whisper's
+/// 10ms tick units (t0/t1) and are converted to milliseconds.
+#[derive(Debug, Clone)]
+pub struct Segment {
+    pub text: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+/// Raw output of a whisper pass: segments plus no-speech stats used for
+/// confidence scoring.
+struct RunResult {
+    segments: Vec<Segment>,
+    no_speech_sum: f32,
+    no_speech_count: u32,
+}
+
 impl AsrEngine {
     pub fn load(model_path: &Path) -> Result<Self, String> {
         let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
@@ -35,10 +54,40 @@ impl AsrEngine {
         if samples.is_empty() {
             return Err("录音内容为空，请重新录制。".to_string());
         }
+        let result = self.run_full(&samples)?;
+        let text = result
+            .segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let confidence = if result.no_speech_count > 0 {
+            (1.0 - result.no_speech_sum / result.no_speech_count as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let low_confidence = text.trim().is_empty() || confidence < 0.5;
+        Ok(Transcription {
+            text,
+            confidence,
+            low_confidence,
+        })
+    }
 
+    /// Transcribe 16 kHz mono PCM samples and return per-segment text with
+    /// start/end timestamps (milliseconds). Used by the M22 audio importer to
+    /// auto-split a real recording into dictation segments.
+    pub fn transcribe_segments(&self, samples: &[i16]) -> Result<Vec<Segment>, String> {
+        if samples.is_empty() {
+            return Err("音频内容为空，无法识别。".to_string());
+        }
+        Ok(self.run_full(samples)?.segments)
+    }
+
+    fn run_full(&self, samples: &[i16]) -> Result<RunResult, String> {
         let mut inter = vec![0f32; samples.len()];
-        whisper_rs::convert_integer_to_float_audio(&samples, &mut inter)
-            .map_err(|error| format!("录音格式转换失败：{error}"))?;
+        whisper_rs::convert_integer_to_float_audio(samples, &mut inter)
+            .map_err(|error| format!("音频格式转换失败：{error}"))?;
 
         let mut state = self.ctx.create_state().map_err(|e| e.to_string())?;
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
@@ -55,32 +104,28 @@ impl AsrEngine {
             .full(params, &inter)
             .map_err(|error| format!("语音识别失败：{error}"))?;
 
-        let mut text_parts = Vec::new();
+        let mut segments = Vec::new();
         let mut no_speech_sum = 0.0f32;
         let mut no_speech_count = 0u32;
         for segment in state.as_iter() {
             let text = segment
-            .to_str_lossy()
-            .map(|value| value.trim().to_string())
-            .unwrap_or_default();
+                .to_str_lossy()
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default();
             if !text.is_empty() {
-                text_parts.push(text);
+                segments.push(Segment {
+                    text,
+                    start_ms: segment.start_timestamp() * 10,
+                    end_ms: segment.end_timestamp() * 10,
+                });
             }
             no_speech_sum += segment.no_speech_probability();
             no_speech_count += 1;
         }
-
-        let text = text_parts.join(" ");
-        let confidence = if no_speech_count > 0 {
-            (1.0 - no_speech_sum / no_speech_count as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let low_confidence = text.trim().is_empty() || confidence < 0.5;
-        Ok(Transcription {
-            text,
-            confidence,
-            low_confidence,
+        Ok(RunResult {
+            segments,
+            no_speech_sum,
+            no_speech_count,
         })
     }
 }

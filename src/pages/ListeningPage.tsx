@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronLeft,
+  FileUp,
   Gauge,
   Headphones,
   Loader2,
@@ -58,6 +59,8 @@ export function ListeningPage({ onNavigate, onNotify }: ListeningPageProps) {
   const [detail, setDetail] = useState<ListeningDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
+  const [importTitle, setImportTitle] = useState("");
+  const [importing, setImporting] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -236,7 +239,7 @@ export function ListeningPage({ onNavigate, onNotify }: ListeningPageProps) {
   const handleDelete = async (entry: AudioCatalogEntry) => {
     if (!window.confirm(`删除「${entry.title}」？该片段的听写记录也会一并删除。`)) return;
     try {
-      await api.deleteSeedAudio(entry.id);
+      await api.deleteListeningAudio(entry.id);
       setCatalog((items) => items.filter((item) => item.id !== entry.id));
       if (selectedId === entry.id) {
         setSelectedId(null);
@@ -244,6 +247,27 @@ export function ListeningPage({ onNavigate, onNotify }: ListeningPageProps) {
       }
       onNotify("已删除该听力片段。");
     } catch (error) {
+      setNotice(toUserMessage(error));
+    }
+  };
+
+
+  const handleImport = async () => {
+    if (importing) return;
+    try {
+      const sourcePath = await api.pickAudioFile();
+      if (!sourcePath) return;
+      const fallbackTitle = sourcePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "导入片段";
+      const title = importTitle.trim() || fallbackTitle;
+      setImporting(true);
+      const clip = await api.importListeningAudio(sourcePath, title);
+      setImporting(false);
+      setImportTitle("");
+      onNotify(`已导入「${clip.title}」，自动切分为 ${clip.segment_count} 句。`);
+      await refreshCatalog();
+      setSelectedId(clip.id);
+    } catch (error) {
+      setImporting(false);
       setNotice(toUserMessage(error));
     }
   };
@@ -523,6 +547,31 @@ export function ListeningPage({ onNavigate, onNotify }: ListeningPageProps) {
               </ul>
             </section>
           )}
+
+          <section className="audio-import" aria-label="导入真实听力音频">
+            <div className="import-head">
+              <p className="eyebrow">导入真实听力</p>
+              <p className="import-note">选择本机 MP3 / M4A / WAV / FLAC / OGG 音频，离线识别后自动切分为句子。</p>
+            </div>
+            <div className="import-row">
+              <input
+                type="text"
+                value={importTitle}
+                onChange={(event) => setImportTitle(event.target.value)}
+                placeholder="片段标题（留空则使用文件名）"
+                disabled={importing}
+              />
+              <button
+                type="button"
+                className="button-primary"
+                onClick={() => void handleImport()}
+                disabled={importing}
+              >
+                {importing ? <Loader2 size={14} className="spin" /> : <FileUp size={14} />}
+                {importing ? "正在解码并识别语音…" : "选择文件并导入"}
+              </button>
+            </div>
+          </section>
 
           <section className="catalog-list" aria-label="音频片段库">
             <div className="catalog-head">

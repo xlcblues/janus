@@ -578,7 +578,10 @@ export const api = {
   recordDictation: (clipId: number, segmentId: number, submitted: string, durationMs: number) =>
     invokeCommand<DictationResult>("record_dictation", { clipId, segmentId, submitted, durationMs }),
   getDictationStats: () => invokeCommand<DictationStats>("get_dictation_stats"),
-  deleteSeedAudio: (clipId: number) => invokeCommand<DeleteResult>("delete_seed_audio", { clipId }),
+  deleteListeningAudio: (clipId: number) => invokeCommand<DeleteResult>("delete_listening_audio", { clipId }),
+  pickAudioFile: () => invokeCommand<string | null>("pick_audio_file"),
+  importListeningAudio: (sourcePath: string, title: string) =>
+    invokeCommand<ListeningClip>("import_listening_audio", { sourcePath, title }),
   getSpeakingStatus: () => invokeCommand<SpeakingStatus>("get_speaking_status"),
   evaluateSpeaking: (
     clipId: number,

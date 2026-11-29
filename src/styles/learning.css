@@ -1109,6 +1109,49 @@
   font: 500 11px/16px var(--font-mono);
 }
 
+/* ---- 导入真实听力 ---- */
+
+.audio-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-card);
+  background: var(--bg-raised);
+}
+
+.import-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.import-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.import-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.import-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-row .button-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 /* ---- 片段库 ---- */
 
 .catalog-list {

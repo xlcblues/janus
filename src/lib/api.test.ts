@@ -21,7 +21,9 @@ describe("api browser preview fallback", () => {
     await expect(api.completeSentence(1, true, 1000)).rejects.toThrow(PREVIEW_MESSAGE);
     await expect(api.addToVocabulary(1)).rejects.toThrow(PREVIEW_MESSAGE);
     await expect(api.recordDictation(1, 2, "hello", 5000)).rejects.toThrow(PREVIEW_MESSAGE);
-    await expect(api.deleteSeedAudio(1)).rejects.toThrow(PREVIEW_MESSAGE);
+    await expect(api.deleteListeningAudio(1)).rejects.toThrow(PREVIEW_MESSAGE);
+    await expect(api.pickAudioFile()).rejects.toThrow(PREVIEW_MESSAGE);
+    await expect(api.importListeningAudio("/tmp/demo.mp3", "晨间广播")).rejects.toThrow(PREVIEW_MESSAGE);
     await expect(api.evaluateSpeaking(1, 2, [0, 0, 0], 1000)).rejects.toThrow(PREVIEW_MESSAGE);
     await expect(api.unmasterWord(1)).rejects.toThrow(PREVIEW_MESSAGE);
   });

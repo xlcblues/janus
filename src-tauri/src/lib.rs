@@ -1,4 +1,5 @@
 mod asr;
+mod audio_import;
 mod db;
 mod llm;
 mod reminder;
@@ -7,6 +8,7 @@ mod seed_words;
 mod update;
 
 use crate::asr::AsrEngine;
+use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -310,7 +312,7 @@ fn get_dictation_stats(
 }
 
 #[tauri::command]
-fn delete_seed_audio(
+fn delete_listening_audio(
     state: tauri::State<'_, AppState>,
     clip_id: i64,
 ) -> Result<db::DeleteResult, String> {
@@ -322,6 +324,104 @@ fn delete_seed_audio(
     Ok(result)
 }
 
+/// Open the native file picker for a real listening audio file. Returns the
+/// absolute path, or `None` when the user cancels. Runs off the UI thread.
+#[tauri::command]
+async fn pick_audio_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择要导入的真实听力音频")
+            .add_filter("音频文件", &["mp3", "wav", "m4a", "flac", "ogg", "aac", "opus"])
+            .pick_file()
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|error| format!("文件选择器启动失败：{error}"))
+}
+
+/// Import a real listening audio file: decode + resample to 16 kHz mono,
+/// transcribe with Whisper to get sentence-level timestamps, copy the original
+/// file into the local media cache and persist the clip with its segments.
+/// Heavy decoding / inference runs on the blocking thread pool.
+#[tauri::command]
+async fn import_listening_audio(
+    state: tauri::State<'_, AppState>,
+    source_path: String,
+    title: String,
+) -> Result<db::ListeningClip, String> {
+    let engine = state.inner().asr.clone().ok_or_else(|| {
+        "离线语音模型未安装：请运行 scripts/download-whisper-model.ps1 下载后重启应用。".to_string()
+    })?;
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return Err("请输入片段标题。".to_string());
+    }
+    let source = PathBuf::from(&source_path);
+    if !source.is_file() {
+        return Err("音频文件不存在，请重新选择。".to_string());
+    }
+    let extension = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_lowercase())
+        .unwrap_or_else(|| "wav".to_string());
+
+    let decode_path = source.clone();
+    let decoded = tauri::async_runtime::spawn_blocking(move || audio_import::decode_to_pcm16_mono(&decode_path))
+        .await
+        .map_err(|error| format!("音频解码任务执行失败：{error}"))??;
+    let duration_ms = decoded.duration_ms;
+    let samples = decoded.samples;
+
+    let segments = tauri::async_runtime::spawn_blocking(move || engine.transcribe_segments(&samples))
+        .await
+        .map_err(|error| format!("语音识别任务执行失败：{error}"))??;
+    if segments.is_empty() {
+        return Err("未能从音频中识别出语音，请换一段包含清晰人声的音频。".to_string());
+    }
+
+    let media_dir = state.inner().media_dir.clone();
+    let file_name = unique_media_file_name(&media_dir, &extension);
+    let target = media_dir.join(&file_name);
+    std::fs::copy(&source, &target).map_err(|error| format!("复制音频到本地缓存失败：{error}"))?;
+
+    let segment_data: Vec<(String, i64, i64)> = segments
+        .iter()
+        .map(|segment| (segment.text.clone(), segment.start_ms, segment.end_ms))
+        .collect();
+    let clip = match with_db_write(state.inner(), |conn| {
+        db::import_real_audio_clip(conn, &title, &file_name, duration_ms, &segment_data)
+    }) {
+        Ok(clip) => clip,
+        Err(error) => {
+            // Roll back the copied file when persistence fails.
+            let _ = std::fs::remove_file(&target);
+            return Err(error);
+        }
+    };
+    Ok(clip)
+}
+
+/// Build a unique file name for the media cache, e.g. `import-1690000000000.mp3`.
+/// Falls back to a numeric suffix when the timestamp collides.
+fn unique_media_file_name(media_dir: &std::path::Path, extension: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let base = format!("import-{millis}");
+    let candidate = format!("{base}.{extension}");
+    if !media_dir.join(&candidate).exists() {
+        return candidate;
+    }
+    for suffix in 2..1000u128 {
+        let candidate = format!("{base}-{suffix}.{extension}");
+        if !media_dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{base}-{}-{extension}", millis + 1)
+}
 #[derive(serde::Serialize)]
 struct SpeakingStatus {
     available: bool,
@@ -837,7 +937,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             get_listening_detail,
             record_dictation,
             get_dictation_stats,
-            delete_seed_audio,
+            delete_listening_audio,
+            pick_audio_file,
+            import_listening_audio,
             get_speaking_status,
             evaluate_speaking,
             get_speaking_stats,

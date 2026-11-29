@@ -3452,13 +3452,13 @@ mod tests {
             }
             set.len() as i64
         };
-        // M1 遗留 20 词中仅 fluent 不在种子词表，因此 words 总数 = 词表去重 + 1。
-        assert_eq!(words, expected_unique + 1);
+        // M1 遗留 20 词现已全部纳入种子词表（fluent 已加入 ielts 词书），因此 words 总数 = 词表去重。
+        assert_eq!(words, expected_unique);
         assert_eq!(sentences, 20);
         let due: i64 = conn
             .query_row("SELECT COUNT(*) FROM word_states WHERE due_at <= ?1", [now_secs()], |row| row.get(0))
             .unwrap();
-        assert_eq!(due, expected_unique + 1);
+        assert_eq!(due, expected_unique);
     }
 
     #[test]
@@ -3968,9 +3968,10 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(mapped, 2);
-        // threshold 已存在于 college 种子词表 -> 难度按词书补齐为 1.3；
-        // fluent（a2）不在任何种子词表 -> 按遗留映射进 primary（0.7）。
+        assert_eq!(mapped, 4);
+        // threshold 现同时存在于 college / ielts / professional 种子词表 -> 3 条关联；
+        // fluent 已纳入 ielts 种子词表 -> 1 条关联，不再走遗留映射。
+        // threshold 首次播种于 college（难度 1.3 × 内在 1.0 = 1.3）。
         let difficulty: f64 = conn
             .query_row(
                 "SELECT s.difficulty FROM word_states s JOIN words w ON w.id = s.word_id
@@ -4606,4 +4607,4 @@ fn export_and_clear_learning_data() {
     assert_eq!(overview.learned_words, 0);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
+}

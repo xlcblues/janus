@@ -114,6 +114,49 @@ fn get_wordbooks(state: tauri::State<'_, AppState>) -> Result<Vec<db::Wordbook>,
 }
 
 #[tauri::command]
+fn create_custom_wordbook(
+    state: tauri::State<'_, AppState>,
+    input: db::CustomWordbookInput,
+) -> Result<db::Wordbook, String> {
+    with_db_write(state.inner(), |conn| db::create_custom_wordbook(conn, &input))
+}
+
+#[tauri::command]
+fn import_words_to_wordbook(
+    state: tauri::State<'_, AppState>,
+    wordbook_id: i64,
+    entries: Vec<db::WordImportEntry>,
+) -> Result<db::WordImportResult, String> {
+    with_db_write(state.inner(), |conn| db::import_words_to_wordbook(conn, wordbook_id, &entries))
+}
+
+#[tauri::command]
+fn import_words_text(
+    state: tauri::State<'_, AppState>,
+    wordbook_id: i64,
+    text: String,
+) -> Result<db::WordImportResult, String> {
+    with_db_write(state.inner(), |conn| db::import_words_text(conn, wordbook_id, &text))
+}
+
+#[tauri::command]
+fn update_custom_wordbook(
+    state: tauri::State<'_, AppState>,
+    wordbook_id: i64,
+    input: db::CustomWordbookInput,
+) -> Result<(), String> {
+    with_db_write(state.inner(), |conn| db::update_custom_wordbook(conn, wordbook_id, &input))
+}
+
+#[tauri::command]
+fn delete_custom_wordbook(
+    state: tauri::State<'_, AppState>,
+    wordbook_id: i64,
+) -> Result<db::WordbookDeleteResult, String> {
+    with_db_write(state.inner(), |conn| db::delete_custom_wordbook(conn, wordbook_id))
+}
+
+#[tauri::command]
 fn get_learning_config(state: tauri::State<'_, AppState>) -> Result<db::LearningConfig, String> {
     with_db_read(state.inner(), db::get_learning_config)
 }
@@ -767,6 +810,11 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             close_window,
             get_review_queue,
             get_wordbooks,
+            create_custom_wordbook,
+            import_words_to_wordbook,
+            import_words_text,
+            update_custom_wordbook,
+            delete_custom_wordbook,
             get_learning_config,
             save_learning_config,
             get_daily_queue,

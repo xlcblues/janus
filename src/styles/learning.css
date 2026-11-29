@@ -2605,6 +2605,167 @@
 @media (max-width: 1180px) {
   .wordbook-grid,
   .custom-word-scroll {
+
+.settings-fields .field select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.settings-fields .field input[type="number"] {
+  padding-right: 44px;
+}
+/* ---- M21 自定义词书导入与管理 ---- */
+
+.custom-book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.custom-book-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+}
+
+.custom-book-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.custom-book-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.custom-book-info small {
+  color: var(--text-3);
+  font: 500 10px/14px var(--font-mono);
+}
+
+.custom-book-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.custom-book-form,
+.custom-book-import {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+}
+
+.custom-book-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.custom-book-form-head b {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.custom-book-desc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.custom-book-desc-field input {
+  width: 100%;
+}
+
+.custom-book-form-actions,
+.custom-book-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.custom-book-import-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.custom-book-import-row label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.custom-book-import-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.custom-book-import-text {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: 500 12px/20px var(--font-mono);
+}
+
+.custom-book-import-text:focus {
+  border-color: var(--accent-border);
+  outline: none;
+}
+
+.custom-book-import-summary {
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.custom-book-import-errors {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.custom-book-import-errors li {
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 18px;
+}
     grid-template-columns: 1fr;
   }
 }

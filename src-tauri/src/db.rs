@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::seed_audio::{wav_duration_ms, SEED_CLIPS};
 use crate::seed_words::BOOKS as SEED_BOOKS;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS words (
@@ -276,6 +276,10 @@ const MIGRATION_8: &str = r#"
 ALTER TABLE word_states ADD COLUMN known_streak INTEGER NOT NULL DEFAULT 0;
 "#;
 
+const MIGRATION_9: &str = r#"
+ALTER TABLE wordbooks ADD COLUMN kind TEXT NOT NULL DEFAULT 'builtin';
+"#;
+
 #[derive(Debug)]
 pub enum AppError {
     Sqlite(rusqlite::Error),
@@ -380,6 +384,7 @@ pub struct Wordbook {
     pub word_count: i64,
     pub sort_order: i64,
     pub lang: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -677,6 +682,12 @@ fn migrate(conn: &mut Connection) -> SqliteResult<()> {
         tx.execute_batch("PRAGMA user_version = 8;")?;
         tx.commit()?;
     }
+    if version < 9 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_9)?;
+        tx.execute_batch("PRAGMA user_version = 9;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -955,7 +966,7 @@ fn scoped_count(
 
 pub fn get_wordbooks(conn: &Connection) -> Result<Vec<Wordbook>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, code, title, description, level, difficulty, word_count, sort_order, lang
+        "SELECT id, code, title, description, level, difficulty, word_count, sort_order, lang, kind
          FROM wordbooks ORDER BY sort_order ASC, id ASC",
     )?;
     let books = stmt
@@ -970,10 +981,377 @@ pub fn get_wordbooks(conn: &Connection) -> Result<Vec<Wordbook>, AppError> {
                 word_count: row.get(6)?,
                 sort_order: row.get(7)?,
                 lang: row.get(8)?,
+                kind: row.get(9)?,
             })
         })?
         .collect::<SqliteResult<Vec<_>>>()?;
     Ok(books)
+}
+
+// ---- M21 自定义词书：创建 / 导入 / 更新 / 删除 ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WordImportEntry {
+    /// 来源文本行号（0 表示程序化调用，无行号）。
+    #[serde(default)]
+    pub line: i64,
+    pub word: String,
+    pub phonetic: String,
+    pub meaning: String,
+    pub example_en: String,
+    pub example_zh: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomWordbookInput {
+    pub title: String,
+    pub description: String,
+    pub level: String,
+    pub difficulty: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportLineError {
+    pub line: i64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WordImportResult {
+    pub total: i64,
+    pub added: i64,
+    pub skipped: i64,
+    pub errors: Vec<ImportLineError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WordbookDeleteResult {
+    pub removed_words: i64,
+}
+
+fn get_wordbook_by_id(conn: &Connection, wordbook_id: i64) -> Result<Option<Wordbook>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, code, title, description, level, difficulty, word_count, sort_order, lang, kind
+         FROM wordbooks WHERE id = ?1",
+    )?;
+    let book = stmt
+        .query_row(params![wordbook_id], |row| {
+            Ok(Wordbook {
+                id: row.get(0)?,
+                code: row.get(1)?,
+                title: row.get(2)?,
+                description: row.get(3)?,
+                level: row.get(4)?,
+                difficulty: row.get(5)?,
+                word_count: row.get(6)?,
+                sort_order: row.get(7)?,
+                lang: row.get(8)?,
+                kind: row.get(9)?,
+            })
+        })
+        .optional()?;
+    Ok(book)
+}
+
+/// 解析导入文本：每行一个单词。支持两种格式（`|` 分隔、字段自动去首尾空白）：
+/// - 种子格式：w|单词|/音标/|中文释义|英文例句|中文例句
+/// - 简写格式：单词|/音标/|中文释义|英文例句|中文例句
+/// 空行跳过；格式错误与非法单词逐行返回，不阻断其余行的导入。
+pub fn parse_import_text(text: &str) -> (Vec<WordImportEntry>, Vec<ImportLineError>) {
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = (index + 1) as i64;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = trimmed.split('|').map(|field| field.trim()).collect();
+        let (word, phonetic, meaning, example_en, example_zh) = match fields.as_slice() {
+            [tag, word, phonetic, meaning, example_en, example_zh]
+                if tag.eq_ignore_ascii_case("w") =>
+            {
+                (*word, *phonetic, *meaning, *example_en, *example_zh)
+            }
+            [word, phonetic, meaning, example_en, example_zh] => {
+                (*word, *phonetic, *meaning, *example_en, *example_zh)
+            }
+            _ => {
+                errors.push(ImportLineError {
+                    line,
+                    message:
+                        "格式不正确：应为 单词|音标|释义|英文例句|中文例句（或 w|单词|音标|释义|英文例句|中文例句）"
+                            .to_string(),
+                });
+                continue;
+            }
+        };
+        if word.is_empty() {
+            errors.push(ImportLineError {
+                line,
+                message: "单词不能为空".to_string(),
+            });
+            continue;
+        }
+        if word.chars().any(|c| c.is_ascii_digit()) {
+            errors.push(ImportLineError {
+                line,
+                message: "单词不能包含数字".to_string(),
+            });
+            continue;
+        }
+        if meaning.is_empty() {
+            errors.push(ImportLineError {
+                line,
+                message: "中文释义不能为空".to_string(),
+            });
+            continue;
+        }
+        entries.push(WordImportEntry {
+            line,
+            word: word.to_string(),
+            phonetic: phonetic.to_string(),
+            meaning: meaning.to_string(),
+            example_en: example_en.to_string(),
+            example_zh: example_zh.to_string(),
+        });
+    }
+    (entries, errors)
+}
+
+/// 创建自定义词书：code 用 SQLite 随机值生成，与内置词书永不冲突；
+/// 难度（0.5–2.0）决定 SRS 首次复习间隔的紧凑程度，与内置词书同一体系。
+pub fn create_custom_wordbook(
+    conn: &mut Connection,
+    input: &CustomWordbookInput,
+) -> Result<Wordbook, AppError> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(AppError::NotFound("词书名不能为空。".to_string()));
+    }
+    if title.chars().count() > 60 {
+        return Err(AppError::NotFound("词书名过长（最多 60 个字符）。".to_string()));
+    }
+    let description = input.description.trim();
+    let level = if input.level.trim().is_empty() {
+        "c1".to_string()
+    } else {
+        input.level.trim().to_string()
+    };
+    let difficulty = input.difficulty.clamp(0.5, 2.0);
+    let tx = conn.transaction()?;
+    let code: String =
+        tx.query_row("SELECT 'custom_' || lower(hex(randomblob(8)))", [], |row| row.get(0))?;
+    let sort_order: i64 =
+        tx.query_row("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM wordbooks", [], |row| row.get(0))?;
+    tx.execute(
+        "INSERT INTO wordbooks (code, title, description, level, difficulty, word_count, sort_order, lang, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 'en', 'custom')",
+        params![code, title, description, level, difficulty, sort_order],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    get_wordbook_by_id(conn, id)?
+        .ok_or_else(|| AppError::NotFound("词书创建失败，请重试。".to_string()))
+}
+
+/// 导入单词到自定义词书：词已在库则只补关联（同一单词跨词书共享同一学习进度），
+/// 新词自动创建单词与初始状态；重复导入同一词书同一单词不会产生重复关联。
+/// 导入后重算该词书 word_count。
+pub fn import_words_to_wordbook(
+    conn: &mut Connection,
+    wordbook_id: i64,
+    entries: &[WordImportEntry],
+) -> Result<WordImportResult, AppError> {
+    let book: Option<(String, String, f64)> = conn
+        .query_row(
+            "SELECT kind, level, difficulty FROM wordbooks WHERE id = ?1",
+            params![wordbook_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((kind, level, difficulty)) = book else {
+        return Err(AppError::NotFound("词书不存在。".to_string()));
+    };
+    if kind != "custom" {
+        return Err(AppError::NotFound("只能向自定义词书导入单词。".to_string()));
+    }
+    let now = now_secs();
+    let tx = conn.transaction()?;
+    let mut seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM wordbook_words WHERE wordbook_id = ?1",
+        params![wordbook_id],
+        |row| row.get(0),
+    )?;
+    let mut added = 0i64;
+    let mut skipped = 0i64;
+    let mut errors = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let word = entry.word.trim();
+        if word.is_empty() || word.chars().any(|c| c.is_ascii_digit()) {
+            errors.push(ImportLineError {
+                line: if entry.line > 0 { entry.line } else { index as i64 + 1 },
+                message: "单词不能为空且不能包含数字".to_string(),
+            });
+            continue;
+        }
+        let existing_word: Option<i64> = tx
+            .query_row("SELECT id FROM words WHERE word = ?1", [word], |row| row.get(0))
+            .optional()?;
+        let word_id: i64 = match existing_word {
+            Some(id) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO words (word, phonetic, meaning, example_en, example_zh, level, lang, difficulty)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'en', ?7)",
+                    params![
+                        word,
+                        entry.phonetic.trim(),
+                        entry.meaning.trim(),
+                        entry.example_en.trim(),
+                        entry.example_zh.trim(),
+                        level,
+                        difficulty
+                    ],
+                )?;
+                let id = tx.last_insert_rowid();
+                let effective = difficulty.clamp(0.5, 2.0);
+                tx.execute(
+                    "INSERT INTO word_states (word_id, stage, interval_days, ease, repetitions, lapses,
+                                              due_at, created_at, difficulty, introduced_at)
+                     VALUES (?1, 'new', 0, 2.5, 0, 0, ?2, ?2, ?3, NULL)",
+                    params![id, now, effective],
+                )?;
+                id
+            }
+        };
+        let mapped: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wordbook_words WHERE wordbook_id = ?1 AND word_id = ?2)",
+            params![wordbook_id, word_id],
+            |row| row.get(0),
+        )?;
+        if !mapped {
+            tx.execute(
+                "INSERT INTO wordbook_words (wordbook_id, word_id, seq) VALUES (?1, ?2, ?3)",
+                params![wordbook_id, word_id, seq],
+            )?;
+            seq += 1;
+            added += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wordbook_words WHERE wordbook_id = ?1",
+        params![wordbook_id],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "UPDATE wordbooks SET word_count = ?1 WHERE id = ?2",
+        params![count, wordbook_id],
+    )?;
+    tx.commit()?;
+    Ok(WordImportResult {
+        total: entries.len() as i64,
+        added,
+        skipped,
+        errors,
+    })
+}
+
+/// 一键导入原始文本：先按行解析（行号准确的格式错误逐行返回），再写入词书；
+/// 已存在的词只补关联，重复行幂等。total 为本次处理的非空行数。
+pub fn import_words_text(
+    conn: &mut Connection,
+    wordbook_id: i64,
+    text: &str,
+) -> Result<WordImportResult, AppError> {
+    let (entries, parse_errors) = parse_import_text(text);
+    let mut result = import_words_to_wordbook(conn, wordbook_id, &entries)?;
+    let parse_error_count = parse_errors.len() as i64;
+    let mut merged = parse_errors;
+    merged.append(&mut result.errors);
+    result.errors = merged;
+    result.total = entries.len() as i64 + parse_error_count;
+    Ok(result)
+}
+
+/// 更新自定义词书名称 / 描述 / 学段 / 难度；内置词书不可修改。
+pub fn update_custom_wordbook(
+    conn: &mut Connection,
+    wordbook_id: i64,
+    input: &CustomWordbookInput,
+) -> Result<(), AppError> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT kind FROM wordbooks WHERE id = ?1",
+            params![wordbook_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(kind) = kind else {
+        return Err(AppError::NotFound("词书不存在。".to_string()));
+    };
+    if kind != "custom" {
+        return Err(AppError::NotFound("只能修改自定义词书。".to_string()));
+    }
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(AppError::NotFound("词书名不能为空。".to_string()));
+    }
+    let level = if input.level.trim().is_empty() {
+        "c1".to_string()
+    } else {
+        input.level.trim().to_string()
+    };
+    let difficulty = input.difficulty.clamp(0.5, 2.0);
+    conn.execute(
+        "UPDATE wordbooks SET title = ?1, description = ?2, level = ?3, difficulty = ?4 WHERE id = ?5",
+        params![title, input.description.trim(), level, difficulty, wordbook_id],
+    )?;
+    Ok(())
+}
+
+/// 删除自定义词书：先删除只属于该词书的孤儿单词（连同学习状态、生词本与
+/// 复习事件，级联删除），再删除词书；与内置词书共享的单词保留，进度不受影响。
+pub fn delete_custom_wordbook(
+    conn: &mut Connection,
+    wordbook_id: i64,
+) -> Result<WordbookDeleteResult, AppError> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT kind FROM wordbooks WHERE id = ?1",
+            params![wordbook_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(kind) = kind else {
+        return Err(AppError::NotFound("词书不存在。".to_string()));
+    };
+    if kind != "custom" {
+        return Err(AppError::NotFound("内置词书不可删除。".to_string()));
+    }
+    let tx = conn.transaction()?;
+    let orphan_words: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT ww.word_id FROM wordbook_words ww
+             WHERE ww.wordbook_id = ?1
+               AND (SELECT COUNT(*) FROM wordbook_words other WHERE other.word_id = ww.word_id) = 1",
+        )?;
+        let rows = stmt
+            .query_map(params![wordbook_id], |row| row.get(0))?
+            .collect::<SqliteResult<Vec<i64>>>()?;
+        rows
+    };
+    let removed_words = orphan_words.len() as i64;
+    tx.execute("DELETE FROM wordbooks WHERE id = ?1", params![wordbook_id])?;
+    for word_id in orphan_words {
+        tx.execute("DELETE FROM study_events WHERE kind = 'word_review' AND ref_id = ?1", params![word_id])?;
+        tx.execute("DELETE FROM vocabulary WHERE word_id = ?1", params![word_id])?;
+        tx.execute("DELETE FROM words WHERE id = ?1", params![word_id])?;
+    }
+    tx.commit()?;
+    Ok(WordbookDeleteResult { removed_words })
 }
 
 /// 每日学习队列：到期复习优先、提前分散未来复习（削峰填谷），
@@ -3981,6 +4359,147 @@ mod tests {
             )
             .unwrap();
         assert!((difficulty - 1.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn import_parser_accepts_seed_format() {
+        let text = "\nw|apple|/ˈæpl/|苹果|I eat an apple every day.|我每天吃一个苹果。\n\
+zebra|/ˈziːbrə/|斑马|The zebra runs fast.|斑马跑得很快。\n\
+bad line here\n\
+digit1word|/x/|数字词|No.|不行。\n\n";
+        let (entries, errors) = parse_import_text(text);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].word, "apple");
+        assert_eq!(entries[0].phonetic, "/ˈæpl/");
+        assert_eq!(entries[0].example_en, "I eat an apple every day.");
+        assert_eq!(entries[1].word, "zebra");
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].line, 4);
+        assert!(errors[0].message.contains("格式不正确"));
+        assert_eq!(errors[1].line, 5);
+        assert!(errors[1].message.contains("数字"));
+    }
+
+    #[test]
+    fn custom_wordbook_lifecycle_and_orphan_cleanup() {
+        let mut conn = test_conn();
+        let book = create_custom_wordbook(
+            &mut conn,
+            &CustomWordbookInput {
+                title: " 我的专属词书 ".to_string(),
+                description: "自定义测试".to_string(),
+                level: "b1".to_string(),
+                difficulty: 1.5,
+            },
+        )
+        .unwrap();
+        assert_eq!(book.kind, "custom");
+        assert!(book.code.starts_with("custom_"));
+        assert_eq!(book.word_count, 0);
+
+        // 与内置词书共享词 apple，另加两个新词。
+        let entries = vec![
+            WordImportEntry {
+                line: 0,
+                word: "apple".to_string(),
+                phonetic: "/ˈæpl/".to_string(),
+                meaning: "苹果".to_string(),
+                example_en: "I eat an apple.".to_string(),
+                example_zh: "我吃苹果。".to_string(),
+            },
+            WordImportEntry {
+                line: 0,
+                word: "bandicoot".to_string(),
+                phonetic: "/ˈbændɪkuːt/".to_string(),
+                meaning: "袋狸".to_string(),
+                example_en: "A bandicoot dug a small hole.".to_string(),
+                example_zh: "一只袋狸挖了一个小洞。".to_string(),
+            },
+            WordImportEntry {
+                line: 0,
+                word: "quokka".to_string(),
+                phonetic: "/ˈkwɒkə/".to_string(),
+                meaning: "短尾矮袋鼠".to_string(),
+                example_en: "The quokka smiles.".to_string(),
+                example_zh: "短尾矮袋鼠在微笑。".to_string(),
+            },
+        ];
+        let result = import_words_to_wordbook(&mut conn, book.id, &entries).unwrap();
+        assert_eq!(result.total, 3);
+        assert_eq!(result.added, 3);
+        assert_eq!(result.skipped, 0);
+        assert!(result.errors.is_empty());
+        let reloaded = get_wordbook_by_id(&conn, book.id).unwrap().unwrap();
+        assert_eq!(reloaded.word_count, 3);
+
+        // 重复导入幂等：同一词书不产生重复关联，也不新建单词。
+        let again = import_words_to_wordbook(&mut conn, book.id, &entries).unwrap();
+        assert_eq!(again.added, 0);
+        assert_eq!(again.skipped, 3);
+        let reloaded = get_wordbook_by_id(&conn, book.id).unwrap().unwrap();
+        assert_eq!(reloaded.word_count, 3);
+        let apple_words: i64 = conn
+            .query_row("SELECT COUNT(*) FROM words WHERE word = 'apple'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(apple_words, 1);
+
+        // 更新词书标题 / 难度。
+        update_custom_wordbook(
+            &mut conn,
+            book.id,
+            &CustomWordbookInput {
+                title: "新名字".to_string(),
+                description: "改了".to_string(),
+                level: "c1".to_string(),
+                difficulty: 2.0,
+            },
+        )
+        .unwrap();
+        let updated = get_wordbook_by_id(&conn, book.id).unwrap().unwrap();
+        assert_eq!(updated.title, "新名字");
+        assert_eq!(updated.difficulty, 2.0);
+
+        // 删除词书：bandicoot / quokka 是孤儿应被删除，apple 与内置词书共享保留。
+        let deleted = delete_custom_wordbook(&mut conn, book.id).unwrap();
+        assert_eq!(deleted.removed_words, 2);
+        assert!(get_wordbook_by_id(&conn, book.id).unwrap().is_none());
+        let apple: i64 = conn
+            .query_row("SELECT COUNT(*) FROM words WHERE word = 'apple'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(apple, 1);
+        let bandicoot: i64 = conn
+            .query_row("SELECT COUNT(*) FROM words WHERE word = 'bandicoot'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(bandicoot, 0);
+        let orphan_states: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM word_states s JOIN words w ON w.id = s.word_id
+                 WHERE w.word IN ('bandicoot', 'quokka')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_states, 0);
+    }
+
+    #[test]
+    fn import_into_builtin_book_rejected() {
+        let mut conn = test_conn();
+        let primary: i64 = conn
+            .query_row("SELECT id FROM wordbooks WHERE code = 'primary'", [], |row| row.get(0))
+            .unwrap();
+        let entries = vec![WordImportEntry {
+            line: 0,
+            word: "nova".to_string(),
+            phonetic: "/ˈnəʊvə/".to_string(),
+            meaning: "新星".to_string(),
+            example_en: "The nova shone.".to_string(),
+            example_zh: "新星闪耀。".to_string(),
+        }];
+        let err = import_words_to_wordbook(&mut conn, primary, &entries).unwrap_err();
+        assert!(err.user_message().contains("自定义词书"));
+        let err2 = delete_custom_wordbook(&mut conn, primary).unwrap_err();
+        assert!(err2.user_message().contains("内置词书"));
     }
 
     #[test]

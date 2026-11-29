@@ -72,6 +72,7 @@ beforeEach(() => {
       word_count: 1,
       sort_order: 1,
       lang: "en",
+      kind: "builtin",
     },
   ]);
   vi.mocked(api.getLearningConfig).mockResolvedValue({

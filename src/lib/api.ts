@@ -358,6 +358,7 @@ export interface Wordbook {
   word_count: number;
   sort_order: number;
   lang: string;
+  kind: string;
 }
 
 export interface LearningConfig {
@@ -385,6 +386,38 @@ export interface WordbookCatalogEntry {
   book_codes: string[];
 }
 
+
+export interface CustomWordbookInput {
+  title: string;
+  description: string;
+  level: string;
+  difficulty: number;
+}
+
+export interface WordImportEntry {
+  line: number;
+  word: string;
+  phonetic: string;
+  meaning: string;
+  example_en: string;
+  example_zh: string;
+}
+
+export interface ImportLineError {
+  line: number;
+  message: string;
+}
+
+export interface WordImportResult {
+  total: number;
+  added: number;
+  skipped: number;
+  errors: ImportLineError[];
+}
+
+export interface WordbookDeleteResult {
+  removed_words: number;
+}
 export type NotificationPermissionState = "granted" | "denied" | "prompt";
 
 export interface UpdateCheck {
@@ -508,6 +541,16 @@ async function invokeCommand<T>(command: string, args?: Record<string, unknown>)
 export const api = {
   getReviewQueue: (limit?: number) => invokeCommand<WordCard[]>("get_review_queue", { limit }),
   getWordbooks: () => invokeCommand<Wordbook[]>("get_wordbooks"),
+  createCustomWordbook: (input: CustomWordbookInput) =>
+    invokeCommand<Wordbook>("create_custom_wordbook", { input }),
+  importWordsToWordbook: (wordbookId: number, entries: WordImportEntry[]) =>
+    invokeCommand<WordImportResult>("import_words_to_wordbook", { wordbookId, entries }),
+  importWordsText: (wordbookId: number, text: string) =>
+    invokeCommand<WordImportResult>("import_words_text", { wordbookId, text }),
+  updateCustomWordbook: (wordbookId: number, input: CustomWordbookInput) =>
+    invokeCommand<void>("update_custom_wordbook", { wordbookId, input }),
+  deleteCustomWordbook: (wordbookId: number) =>
+    invokeCommand<WordbookDeleteResult>("delete_custom_wordbook", { wordbookId }),
   getLearningConfig: () => invokeCommand<LearningConfig>("get_learning_config"),
   saveLearningConfig: (config: LearningConfig) =>
     invokeCommand<void>("save_learning_config", { config }),

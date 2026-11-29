@@ -17,6 +17,7 @@ import type {
 } from "../lib/api";
 import { listMicrophoneDevices, probeMicrophoneDevices } from "../lib/recorder";
 import type { MicrophoneDevice } from "../lib/recorder";
+import { CustomWordbookPanel } from "../components/CustomWordbookPanel";
 
 interface SettingsPageProps {
   onNotify: (message: string) => void;
@@ -297,6 +298,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
           </div>
         </section>
 
+        <CustomWordbookPanel wordbooks={wordbooks} onRefresh={refresh} onNotify={onNotify} />
         <section className="panel settings-panel" aria-labelledby="reminder-title">
           <div className="panel-heading">
             <Bell size={16} />

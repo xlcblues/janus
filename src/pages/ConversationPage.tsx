@@ -11,6 +11,7 @@ import {
   Sparkles,
   Square,
   StopCircle,
+  Volume2,
   Wand2,
 } from "lucide-react";
 import { api, toUserMessage } from "../lib/api";
@@ -86,6 +87,9 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const [transcribing, setTranscribing] = useState(false);
   const playbackRef = useRef<HTMLAudioElement | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
+  const speechRef = useRef<HTMLAudioElement | null>(null);
+  const [speechUrl, setSpeechUrl] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<number | null>(null);
 
   // 设置面板
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -138,6 +142,14 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       if (playbackUrl) URL.revokeObjectURL(playbackUrl);
     };
   }, [playbackUrl]);
+
+  // AI 回复朗读音频 URL 生命周期
+  useEffect(() => {
+    const url = speechUrl;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [speechUrl]);
 
   // 卸载时释放麦克风
   useEffect(() => {
@@ -300,6 +312,33 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       return;
     }
     void audio.play();
+  };
+
+  const handleSpeakTurn = async (content: string, speakId: number) => {
+    const audio = speechRef.current;
+    if (audio && speakingId === speakId && !audio.paused) {
+      audio.pause();
+      audio.currentTime = 0;
+      setSpeakingId(null);
+      return;
+    }
+    setNotice(null);
+    try {
+      const bytes = await api.synthesizeSpeech(content);
+      if (!bytes.length) {
+        setNotice("语音朗读暂不可用：AI 语音服务未返回音频数据。");
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
+      setSpeechUrl(url);
+      setSpeakingId(speakId);
+      if (audio) {
+        audio.src = url;
+        void audio.play();
+      }
+    } catch (error) {
+      setNotice(toUserMessage(error));
+    }
   };
 
   const handleTestConnection = async () => {
@@ -501,6 +540,17 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
                     <time>{formatWhen(message.created_at)}</time>
                   </div>
                   <p className="conversation-bubble-text">{message.content}</p>
+                  {message.role === "assistant" ? (
+                    <button
+                      type="button"
+                      className="conversation-speak-btn"
+                      onClick={() => void handleSpeakTurn(message.content, message.id)}
+                      title="朗读 AI 回复"
+                    >
+                      {speakingId === message.id ? <Square size={12} /> : <Volume2 size={12} />}
+                      {speakingId === message.id ? "停止" : "朗读"}
+                    </button>
+                  ) : null}
                   {message.role === "user" ? (
                     <>
                       {analyzing ? (
@@ -558,6 +608,17 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
                       </>
                     )}
                   </p>
+                  {streamingText ? (
+                    <button
+                      type="button"
+                      className="conversation-speak-btn"
+                      onClick={() => void handleSpeakTurn(streamingText, -1)}
+                      title="朗读 AI 回复"
+                    >
+                      {speakingId === -1 ? <Square size={12} /> : <Volume2 size={12} />}
+                      {speakingId === -1 ? "停止" : "朗读"}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="conversation-streaming-stop"
@@ -625,6 +686,15 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
           )}
           {recorder.error ? <p className="recorder-error">{recorder.error}</p> : null}
           <audio ref={playbackRef} src={playbackUrl ?? undefined} />
+          <audio
+            ref={speechRef}
+            src={speechUrl ?? undefined}
+            onEnded={() => setSpeakingId(null)}
+            onError={() => {
+              setSpeakingId(null);
+              setNotice("语音朗读暂不可用。");
+            }}
+          />
         </section>
       ) : (
         <>

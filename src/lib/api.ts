@@ -632,6 +632,8 @@ export const api = {
     });
   },
   cancelConversationStream: () => invokeCommand<void>("cancel_conversation_stream"),
+  synthesizeSpeech: (text: string, voice?: string, speed?: number) =>
+    invokeCommand<number[]>("synthesize_speech", { text, voice, speed }),
   analyzeConversationCorrection: (sessionId: number, messageId: number) =>
     invokeCommand<Correction | null>("analyze_conversation_correction", { sessionId, messageId }),
   transcribeSpeech: (wav: number[]) => invokeCommand<Transcript>("transcribe_speech", { wav }),

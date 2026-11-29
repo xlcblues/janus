@@ -789,6 +789,37 @@ fn cancel_conversation_stream(state: tauri::State<'_, AppState>) {
     state.stream_generation.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Synthesize the given text into an MP3 via the configured AI provider's
+/// `/audio/speech` endpoint. The raw audio bytes are returned and played on
+/// the frontend; voice/speed are optional with sensible defaults.
+#[tauri::command]
+async fn synthesize_speech(
+    state: tauri::State<'_, AppState>,
+    text: String,
+    voice: Option<String>,
+    speed: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    let settings = with_db_read(state.inner(), db::get_conversation_settings)?;
+    let config = llm::LlmConfig {
+        base_url: settings.base_url.trim().to_string(),
+        api_key: settings.api_key.trim().to_string(),
+        model: settings.model.trim().to_string(),
+    };
+    if config.base_url.is_empty() || config.api_key.is_empty() || config.model.is_empty() {
+        return Err(
+            "尚未配置 AI 对话服务：请先在“对话设置”中填写 Base URL、API Key 与模型名称。"
+                .to_string(),
+        );
+    }
+    let voice = voice.unwrap_or_else(|| "alloy".to_string());
+    let speed = speed.unwrap_or(1.0).clamp(0.25, 4.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        llm::synthesize_speech(&config, &text, &voice, speed)
+    })
+    .await
+    .map_err(|error| format!("AI 语音合成任务执行失败：{error}"))?
+}
+
 /// Run the best-effort grammar/naturalness pass on a user message and store
 /// the result. Returns None when the model found nothing worth correcting or
 /// the analysis could not be produced (this never blocks the conversation).
@@ -1085,6 +1116,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             send_conversation_message,
             stream_conversation_message,
             cancel_conversation_stream,
+            synthesize_speech,
             analyze_conversation_correction,
             transcribe_speech,
             get_today_progress,

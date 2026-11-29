@@ -316,6 +316,59 @@ pub fn stream_chat_completion(
     })
 }
 
+/// Synthesize the given text into speech via the provider's OpenAI-compatible
+/// `/audio/speech` endpoint and return the raw audio bytes (MP3). The reply
+/// playback stays on the frontend; errors are mapped to the same Chinese
+/// messages as the chat paths.
+pub fn synthesize_speech(
+    config: &LlmConfig,
+    text: &str,
+    voice: &str,
+    speed: f64,
+) -> Result<Vec<u8>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("朗读内容为空。".to_string());
+    }
+    let url = format!("{}/audio/speech", config.base_url.trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "model": config.model,
+        "input": trimmed,
+        "voice": voice,
+        "speed": speed,
+        "response_format": "mp3",
+    });
+    let response = build_agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", config.api_key))
+        .send_json(payload)
+        .map_err(|error| match error {
+            ureq::Error::Status(code, response) => {
+                let detail = response
+                    .into_string()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
+                map_http_error(code, &detail)
+            }
+            ureq::Error::Transport(transport) => {
+                format!("网络连接失败，请检查网络与配置后重试。（{transport}）")
+            }
+        })?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(8 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取音频数据失败：{error}"))?;
+    if bytes.is_empty() {
+        return Err("AI 语音服务未返回音频数据，请重试。".to_string());
+    }
+    Ok(bytes)
+}
+
 /// Send a tiny prompt to verify the configured provider works.
 pub fn test_connection(config: &LlmConfig) -> LlmTestResult {
     let started = Instant::now();
@@ -575,5 +628,38 @@ mod tests {
         let error = stream_chat_completion(&config(&base), &[], 64, &|| false, &mut |_| {})
             .unwrap_err();
         assert!(error.contains("AI 返回内容为空"));
+    }
+
+    #[test]
+    fn synthesize_speech_returns_audio_bytes() {
+        let (base, captured) = spawn_mock_capture(vec![(200, "mock-mp3-bytes")]);
+        let bytes = synthesize_speech(&config(&base), "Hello there", "nova", 0.9).unwrap();
+        assert_eq!(bytes, b"mock-mp3-bytes");
+        let body = captured.lock().unwrap().clone();
+        assert!(body.contains("\"input\":\"Hello there\""), "payload should carry the text");
+        assert!(body.contains("\"voice\":\"nova\""), "payload should carry the voice");
+        assert!(body.contains("\"speed\":0.9"), "payload should carry the speed");
+        assert!(body.contains("\"response_format\":\"mp3\""));
+    }
+
+    #[test]
+    fn synthesize_speech_maps_401_to_clear_message() {
+        let base = spawn_mock(vec![(401, r#"{"error":{"message":"bad key"}}"#)]);
+        let error = synthesize_speech(&config(&base), "Hello", "alloy", 1.0).unwrap_err();
+        assert!(error.contains("API Key 无效或无权限"));
+    }
+
+    #[test]
+    fn synthesize_speech_rejects_empty_text() {
+        let base = spawn_mock(vec![(200, "mock-mp3-bytes")]);
+        let error = synthesize_speech(&config(&base), "   ", "alloy", 1.0).unwrap_err();
+        assert!(error.contains("朗读内容为空"));
+    }
+
+    #[test]
+    fn synthesize_speech_reports_empty_audio_body() {
+        let base = spawn_mock(vec![(200, "")]);
+        let error = synthesize_speech(&config(&base), "Hello", "alloy", 1.0).unwrap_err();
+        assert!(error.contains("未返回音频数据"));
     }
 }

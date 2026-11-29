@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationPage } from "./ConversationPage";
 import { api } from "../lib/api";
@@ -49,6 +49,7 @@ vi.mock("../lib/api", () => ({
     endConversation: vi.fn(),
     streamConversationMessage: vi.fn(),
     cancelConversationStream: vi.fn().mockResolvedValue(undefined),
+    synthesizeSpeech: vi.fn(),
     analyzeConversationCorrection: vi.fn(),
     transcribeSpeech: vi.fn(),
     testConversationConnection: vi.fn(),
@@ -191,5 +192,41 @@ describe("ConversationPage streaming", () => {
     expect(screen.getAllByText("Hi there! Gate 12 is this way.").length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /停止生成/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/正在生成回复/)).not.toBeInTheDocument();
+  });
+
+  it("reads assistant replies aloud via TTS and stops on repeat click", async () => {
+    vi.mocked(api.synthesizeSpeech).mockResolvedValue([0x49, 0x44, 0x33, 0x03]);
+    const createObjectURL = vi.fn(() => "blob:mock-tts");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+    let playing = false;
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => {
+      playing = true;
+      return Promise.resolve();
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {
+      playing = false;
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", {
+      configurable: true,
+      get: () => !playing,
+    });
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+
+    // 会话开始的问候语是 AI 消息，应出现“朗读”按钮
+    const speakButton = await screen.findByRole("button", { name: /朗读/ });
+    fireEvent.click(speakButton);
+
+    expect(api.synthesizeSpeech).toHaveBeenCalledTimes(1);
+    expect(api.synthesizeSpeech).toHaveBeenCalledWith("Hello! How can I help you today?");
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
+
+    // 再次点击同一消息 → 停止播放并切换为“朗读”
+    const stopButton = screen.getByRole("button", { name: /停止/ });
+    fireEvent.click(stopButton);
+    expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /朗读/ })).toBeInTheDocument();
   });
 });

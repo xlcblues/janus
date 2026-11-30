@@ -247,6 +247,62 @@ describe("WordsPage", () => {
     expect(screen.getByText("4 / 4")).toBeInTheDocument();
   });
 
+  it("requires two knowns after a lapse: first known requeues, second known completes", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({
+          id: 1,
+          word: "alpha",
+          known_streak: 0,
+          preview: { again_days: 0, fuzzy_days: 0, known_days: 1, known_needs_again: true },
+        }),
+        makeCard({ id: 2, word: "beta" }),
+        makeCard({ id: 3, word: "gamma" }),
+        makeCard({ id: 4, word: "delta" }),
+      ]),
+    );
+    let alphaKnownCalls = 0;
+    vi.mocked(api.answerWord).mockImplementation(async (id: number) => {
+      if (id === 1) {
+        alphaKnownCalls += 1;
+        // 第一次「认识」只算确认（known_streak=1）；第二次才算真正记住。
+        return makeCard({
+          id: 1,
+          word: "alpha",
+          known_streak: alphaKnownCalls === 1 ? 1 : 0,
+          interval_days: alphaKnownCalls === 1 ? 1 : 2,
+        });
+      }
+      return makeCard({ id, word: id === 2 ? "beta" : id === 3 ? "gamma" : "delta", stage: "learning", interval_days: 2 });
+    });
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+
+    // 按钮提示：还需再认识一次。
+    expect(await screen.findByRole("button", { name: /还需再认识一次/ })).toBeInTheDocument();
+    // 第一次「认识」：alpha 插到隔几个单词后，不推进已完成数。
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("beta")).toBeInTheDocument();
+    expect(screen.getByText("1 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /认识/ })); // beta
+    expect(await screen.findByText("gamma")).toBeInTheDocument();
+    expect(screen.getByText("2 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /认识/ })); // gamma
+    expect(await screen.findByText("delta")).toBeInTheDocument();
+    expect(screen.getByText("3 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /认识/ })); // delta
+    // alpha 再次出现：第二次「认识」才算真正记住。
+    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    expect(screen.getByText("4 / 4")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /认识/ })); // alpha 第二次
+    expect(await screen.findByText(/复习队列已清空/)).toBeInTheDocument();
+    expect(api.answerWord).toHaveBeenCalledTimes(5);
+    expect(api.answerWord).toHaveBeenCalledWith(1, 3, expect.any(Number));
+  });
+
   it("shows daily study and completed counts instead of complex stats", async () => {
     vi.mocked(api.getDailyQueue).mockResolvedValue(
       queue([makeCard({ id: 1, word: "alpha" })]),

@@ -99,20 +99,29 @@ export function WordsPage({ onNotify }: WordsPageProps) {
     try {
       const updated = await api.answerWord(current.id, rating, durationMs);
       const label = ratingOptions(current)[rating - 1].label;
-      // 是否「隔几个单词」当次内重学：重来，或后端判定记忆不稳定的模糊（fuzzy_days === 0）。
-      const requeue = rating === 1 || (rating === 2 && current.preview.fuzzy_days === 0);
+      // 是否「隔几个单词」当次内重学：重来、记忆不稳定的模糊（fuzzy_days === 0），
+      // 以及重来后第一次「认识」（known_needs_again，还需再认识一次才算真记住）。
+      const requeue =
+        rating === 1 ||
+        (rating === 2 && current.preview.fuzzy_days === 0) ||
+        (rating === 3 && current.preview.known_needs_again);
+      const firstKnownConfirm = rating === 3 && current.preview.known_needs_again;
       if (rating === 4) {
         setFeedback(`已记录「${label}」→ 已加入熟词本，不再安排复习，难度系数 ${updated.difficulty.toFixed(2)}`);
       } else if (requeue) {
-        setFeedback(`已记录「${label}」→ ${stageLabel(updated.stage)}，隔几个单词后再见，难度系数 ${updated.difficulty.toFixed(2)}`);
+        if (firstKnownConfirm) {
+          setFeedback(`已记录「${label}」→ 第 1 次确认，隔几个单词后再认识一次才算真正记住`);
+        } else {
+          setFeedback(`已记录「${label}」→ ${stageLabel(updated.stage)}，隔几个单词后再见，难度系数 ${updated.difficulty.toFixed(2)}`);
+        }
       } else if (rating === 2) {
         // 模糊但后端判定为短间隔复习（N 天后）：移出当前队列，按计划到期再复习。
         setFeedback(`已记录「${label}」→ ${stageLabel(updated.stage)}，${nextReviewText(updated)}，难度系数 ${updated.difficulty.toFixed(2)}`);
       }
-      // 认识（rating === 3）：不显示已记录提示，按钮下方的 preview 已给出复习预测。
+      // 认识（rating === 3）且非恢复期确认：不显示已记录提示，按钮下方的 preview 已给出复习预测。
       startedAt.current = Date.now();
       if (requeue) {
-        // 重来 / 模糊(隔几个)：移出队首，插到「隔几个单词」的位置（队首之后第 3 张），当次稍后重学。
+        // 重来 / 模糊(隔几个) / 恢复期第 1 次认识：移出队首，插到「隔几个单词」的位置（队首之后第 3 张），当次稍后重学。
         setQueue((items) => {
           const rest = items.filter((item) => item.id !== current.id);
           const insertAt = Math.min(3, rest.length);

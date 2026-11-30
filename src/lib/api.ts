@@ -167,6 +167,8 @@ export type WordStatus = "correct" | "missing" | "changed" | "extra";
 export interface WordFeedback {
   word: string;
   status: WordStatus;
+  /** 0..1 whisper 对读准单词的置信度；漏读/替换/多读时为 null。 */
+  pron_score: number | null;
 }
 
 export interface SpeakingResult {
@@ -183,6 +185,12 @@ export interface SpeakingResult {
   duration_ms: number;
   created_at: number;
   words: WordFeedback[];
+  /** 0..100 发音维度（读准单词的识别置信度均值）。 */
+  pronunciation_percent: number;
+  /** 语速：词/分钟。 */
+  speech_rate_wpm: number;
+  /** 0..100 流利度（语速区间评分）。 */
+  fluency_percent: number;
 }
 
 export interface SpeakingWeakSegment {
@@ -197,6 +205,7 @@ export interface SpeakingStats {
   total_attempts: number;
   today_attempts: number;
   accuracy_percent: number;
+  pronunciation_percent: number;
   low_confidence_attempts: number;
   total_duration_ms: number;
   weakest_segments: SpeakingWeakSegment[];

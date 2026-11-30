@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   Gauge,
+  Info,
   Loader2,
   Mic,
   Pause,
@@ -55,6 +56,17 @@ function wordStatusLabel(status: WordFeedback["status"]): string {
     case "extra":
       return "多读";
   }
+}
+
+/** 语速提示：只在偏离理想区间时给出可解释的节奏建议。 */
+function fluencyHint(wpm: number): string {
+  if (wpm <= 0) return "未能评估语速。";
+  const round = Math.round(wpm);
+  if (wpm < 60) return `语速偏慢（${round} 词/分钟），注意节奏与停顿。`;
+  if (wpm < 80) return `语速略慢（${round} 词/分钟），可适当加快。`;
+  if (wpm > 200) return `语速偏快（${round} 词/分钟），注意发音清晰度。`;
+  if (wpm > 160) return `语速略快（${round} 词/分钟），可稍放慢。`;
+  return `语速适中（${round} 词/分钟）。`;
 }
 
 export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
@@ -527,10 +539,22 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                   <div className="speaking-result-head">
                     <div>
                       <p className="eyebrow">评测结果</p>
-                      <h3>准确率 {result.accuracy_percent}% · 匹配 {result.word_matches}/{result.word_total}</h3>
+                      <h3>匹配 {result.word_matches}/{result.word_total}</h3>
                     </div>
                     <span className="confidence-badge">
                       置信度 {Math.round(result.confidence * 100)}%
+                    </span>
+                  </div>
+
+                  <div className="dimension-chips" aria-label="发音维度评分">
+                    <span className="dimension-chip">
+                      准确度 <b>{result.accuracy_percent}%</b>
+                    </span>
+                    <span className="dimension-chip">
+                      发音 <b>{result.pronunciation_percent}%</b>
+                    </span>
+                    <span className="dimension-chip">
+                      流利度 <b>{result.fluency_percent}%</b>
                     </span>
                   </div>
 
@@ -542,17 +566,38 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                   )}
 
                   <div className="word-feedback" aria-label="逐词反馈">
-                    {result.words.map((word, index) => (
-                      <span
-                        key={`${word.status}-${word.word}-${index}`}
-                        className={`word-chip ${word.status}`}
-                        title={`${word.word} · ${wordStatusLabel(word.status)}`}
-                      >
-                        {word.word}
-                        <i>{wordStatusLabel(word.status)}</i>
-                      </span>
-                    ))}
+                    {result.words.map((word, index) => {
+                      const pronClass =
+                        word.status === "correct" && word.pron_score !== null
+                          ? word.pron_score >= 0.85
+                            ? "pron-good"
+                            : word.pron_score >= 0.7
+                              ? "pron-ok"
+                              : "pron-weak"
+                          : "";
+                      const pronTitle =
+                        word.status === "correct" && word.pron_score !== null
+                          ? ` · 发音 ${Math.round(word.pron_score * 100)}%`
+                          : "";
+                      return (
+                        <span
+                          key={`${word.status}-${word.word}-${index}`}
+                          className={`word-chip ${word.status} ${pronClass}`}
+                          title={`${word.word} · ${wordStatusLabel(word.status)}${pronTitle}`}
+                        >
+                          {word.word}
+                          <i>{wordStatusLabel(word.status)}</i>
+                        </span>
+                      );
+                    })}
                   </div>
+
+                  {result.fluency_percent < 100 && (
+                    <div className="fluency-hint">
+                      <Info size={15} />
+                      <span>{fluencyHint(result.speech_rate_wpm)}</span>
+                    </div>
+                  )}
 
                   <div className="speaking-transcript">
                     <p className="eyebrow">识别文本</p>
@@ -597,6 +642,13 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                 <div>
                   <span>平均准确率</span>
                   <b>{stats?.accuracy_percent ?? 0}%</b>
+                </div>
+              </article>
+              <article className="stat-card">
+                <Gauge size={18} />
+                <div>
+                  <span>平均发音</span>
+                  <b>{stats?.pronunciation_percent ?? 0}%</b>
                 </div>
               </article>
               <article className="stat-card">

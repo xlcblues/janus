@@ -17,6 +17,16 @@ M22 新增并验收：
 - 回归：Rust 99 项单元 / 集成测试（新增流式解析 / 取消 / 错误映射 / 语音合成用例）+ 前端 31 项测试全绿，`cargo test`、`pnpm test`、`pnpm typecheck` 通过。
 
 
+
+**M23：发音评分细化。**
+
+M23 新增并验收：
+
+- 词级发音置信度：从 Whisper 句子识别结果提取每个 token 的识别置信度（`token_probability`），按前导空白起始 / 续接合并 / 标点中性分隔 / 特殊记号丢弃 / 过滤非字母词聚合为词级发音评分，随朗读评测一并返回；
+- 发音 / 流利度入库：迁移 v10 为 `speaking_attempts` 新增 `pronunciation_percent`（0–100）与 `speech_rate_wpm` 列；读对单词记录最佳词级置信度（无词级数据回退 0.5），发音分 = 读对单词置信度均值；语速 = 词数 × 60000 / 时长；流利度由 80–160 WPM 理想区间换算（过低/过高线性衰减、200 WPM 归零）；
+- 前端展示：朗读评测结果新增「准确度 / 发音 / 流利度」三维度徽标与语速提示条，逐词反馈按发音置信度着色（≥0.85 优 / ≥0.7 中 / <0.7 弱）并悬浮显示发音百分比，朗读统计新增「平均发音」卡片；
+- 回归：Rust 103 项单元 / 集成测试（新增 token 聚合与发音/流利度评分用例）+ 前端 31 项测试全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build` 通过。
+
 **M21：自定义词库导入与词书管理。**
 
 M21 新增并验收：
@@ -301,16 +311,16 @@ Janus/
 ## 当前边界
 
 - 单词学习（6 本内置词书、随机/自定义选词、每日学习数量（复习优先、余量新学）、难度自适应 SRS、复习队列、评分、生词本）、句子（主动回忆、对/错事件）、听力（播放/变速/逐句循环/听写）、朗读（录音、离线 ASR、逐词反馈）与 AI 对话（场景对话、异步纠错、语音输入）已形成完整学习闭环；
-- AI 对话依赖用户自备 OpenAI 兼容服务（Base URL / API Key / 模型，仅存本地数据库），TTS、流式链路与发音评分（音素/韵律）为 M11 规划；
+- AI 对话依赖用户自备 OpenAI 兼容服务（Base URL / API Key / 模型，仅存本地数据库），TTS 与流式链路已落地（M22），词级发音评分已落地（M23），音素级发音评分（音素/韵律）仍为规划；
 - 听力：内置 Windows 离线 TTS 生成的种子语料，并支持导入真实音频（MP3/M4A/WAV/FLAC/OGG，自动切句、逐句播放与听写）；
 - 不包含静态伪造评分或模拟 AI 数据；AI 密钥只存本地数据库，不进前端构建；
 - 版本与更新：更新检查基于 GitHub Releases（`xlcblues/janus`），需要联网；无新版、网络失败或平台不支持均有明确中文降级提示；
 - 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
 
-## 下一步：M22（进行中）
+## 下一步：M23（进行中）
 
-M22 真实听力音频导入（选择本地音频、离线解码、Whisper 自动切句、逐句播放/听写）、流式 LLM 文字回复（SSE 逐 token 渲染、可中断、部分内容保留）、AI 回复朗读（OpenAI 兼容 `/audio/speech` 整段合成 MP3、对话页播放/停止）与自动朗读/语音打断（`auto_read` 设置、句子分块 TTS 队列、录音即打断）已完成；剩余：流式 ASR/TTS 语音链路（流式 ASR、流式 TTS）、发音评分（音素/韵律）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
+M23 发音评分细化（Whisper 词级置信度 + 语速流利度，评测新增「准确度 / 发音 / 流利度」三维度与逐词发音着色）已完成；剩余：流式 ASR/TTS 语音链路（流式 ASR、流式 TTS）、音素级发音评分（音素/韵律对齐）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
 
 ## 设计边界
 
@@ -321,5 +331,5 @@ M22 真实听力音频导入（选择本地音频、离线解码、Whisper 自�
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 99 项 + 前端 31 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 103 项 + 前端 31 项）。
 

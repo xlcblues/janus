@@ -33,12 +33,22 @@ pub struct Segment {
     pub end_ms: i64,
 }
 
+/// One recognized word plus the model's confidence (0..1) in that token.
+/// Used by the M23 speaking scorer as the "pronunciation" dimension: lower
+/// token confidence hints at unclear articulation or hesitations.
+#[derive(Debug, Clone)]
+pub struct WordScore {
+    pub word: String,
+    pub prob: f32,
+}
+
 /// Raw output of a whisper pass: segments plus no-speech stats used for
-/// confidence scoring.
+/// confidence scoring, and token-level word scores for pronunciation.
 struct RunResult {
     segments: Vec<Segment>,
     no_speech_sum: f32,
     no_speech_count: u32,
+    word_scores: Vec<WordScore>,
 }
 
 impl AsrEngine {
@@ -54,24 +64,19 @@ impl AsrEngine {
         if samples.is_empty() {
             return Err("录音内容为空，请重新录制。".to_string());
         }
+        Ok(to_transcription(&self.run_full(&samples)?))
+    }
+
+    /// Transcribe and also return per-word model confidence (0..1). Used by
+    /// the M23 speaking scorer to derive a pronunciation dimension from the
+    /// recognizer's token-level probabilities.
+    pub fn transcribe_with_scores(&self, wav: &[u8]) -> Result<(Transcription, Vec<WordScore>), String> {
+        let samples = parse_pcm16_mono_wav(wav)?;
+        if samples.is_empty() {
+            return Err("录音内容为空，请重新录制。".to_string());
+        }
         let result = self.run_full(&samples)?;
-        let text = result
-            .segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let confidence = if result.no_speech_count > 0 {
-            (1.0 - result.no_speech_sum / result.no_speech_count as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let low_confidence = text.trim().is_empty() || confidence < 0.5;
-        Ok(Transcription {
-            text,
-            confidence,
-            low_confidence,
-        })
+        Ok((to_transcription(&result), result.word_scores))
     }
 
     /// Transcribe 16 kHz mono PCM samples and return per-segment text with
@@ -107,6 +112,7 @@ impl AsrEngine {
         let mut segments = Vec::new();
         let mut no_speech_sum = 0.0f32;
         let mut no_speech_count = 0u32;
+        let mut token_pairs = Vec::new();
         for segment in state.as_iter() {
             let text = segment
                 .to_str_lossy()
@@ -121,13 +127,94 @@ impl AsrEngine {
             }
             no_speech_sum += segment.no_speech_probability();
             no_speech_count += 1;
+            for index in 0..segment.n_tokens() {
+                if let Some(token) = segment.get_token(index) {
+                    token_pairs.push((
+                        token.to_str_lossy().unwrap_or_default().to_string(),
+                        token.token_probability(),
+                    ));
+                }
+            }
         }
         Ok(RunResult {
             segments,
             no_speech_sum,
             no_speech_count,
+            word_scores: group_token_scores(&token_pairs),
         })
     }
+}
+
+/// Build the public transcription summary from a raw whisper pass.
+fn to_transcription(result: &RunResult) -> Transcription {
+    let text = result
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let confidence = if result.no_speech_count > 0 {
+        (1.0 - result.no_speech_sum / result.no_speech_count as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let low_confidence = text.trim().is_empty() || confidence < 0.5;
+    Transcription {
+        text,
+        confidence,
+        low_confidence,
+    }
+}
+
+/// Group whisper tokens into words and average each word's token confidence.
+///
+/// Whisper emits one token per word (usually with a leading space) and may
+/// split a word across continuation tokens. Tokens that start with
+/// whitespace begin a new word; continuations append to the current word.
+/// Bracket-wrapped special tokens (e.g. `[BLANK_AUDIO]`) and pure
+/// punctuation are dropped; leading/trailing punctuation is stripped.
+fn group_token_scores(tokens: &[(String, f32)]) -> Vec<WordScore> {
+    // (word text, accumulated prob, token count)
+    let mut words: Vec<(String, f32, u32)> = Vec::new();
+    let mut first = true;
+    for (raw, prob) in tokens {
+        let piece = raw.trim();
+        if piece.is_empty() || piece.starts_with('[') {
+            first = false;
+            continue;
+        }
+        // Pure punctuation is a neutral separator: it neither starts a word
+        // nor merges into the previous one.
+        if !piece.chars().any(|c| c.is_alphanumeric()) {
+            first = false;
+            continue;
+        }
+        let starts_new = first || raw.chars().next().is_some_and(|c| c.is_whitespace());
+        if starts_new || words.is_empty() {
+            words.push((piece.to_string(), *prob, 1));
+        } else if let Some(last) = words.last_mut() {
+            last.0.push_str(piece);
+            last.1 += *prob;
+            last.2 += 1;
+        }
+        first = false;
+    }
+    words
+        .into_iter()
+        .filter_map(|(word, prob_sum, count)| {
+            let cleaned: String = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_string();
+            if cleaned.chars().any(|c| c.is_alphabetic()) {
+                Some(WordScore {
+                    word: cleaned,
+                    prob: (prob_sum / count as f32).clamp(0.0, 1.0),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Parse a 16-bit PCM mono WAV blob into samples by scanning RIFF chunks.
@@ -226,5 +313,32 @@ mod tests {
     fn rejects_empty_audio() {
         let wav = pcm16_wav(&[]);
         assert!(parse_pcm16_mono_wav(&wav).is_err());
+    }
+
+    #[test]
+    fn groups_whisper_tokens_into_word_scores() {
+        let tokens = vec![
+            (" Hello".to_string(), 0.9),
+            (",".to_string(), 0.95), // punctuation: neutral separator
+            (" world".to_string(), 0.6),
+            ("wide".to_string(), 0.5), // continuation token, no leading space
+            ("!".to_string(), 0.9), // punctuation: neutral separator
+            ("[BLANK_AUDIO]".to_string(), 0.1), // special token: dropped
+            ("  42".to_string(), 0.8), // number only: dropped after cleanup
+            (" ok".to_string(), 0.7),
+        ];
+        let scores = group_token_scores(&tokens);
+        let pairs: Vec<(String, f32)> = scores
+            .into_iter()
+            .map(|score| (score.word, score.prob))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Hello".to_string(), 0.9),
+                ("worldwide".to_string(), 0.55), // (0.6 + 0.5) / 2
+                ("ok".to_string(), 0.7),
+            ]
+        );
     }
 }

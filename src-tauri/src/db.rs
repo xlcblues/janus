@@ -280,6 +280,11 @@ const MIGRATION_9: &str = r#"
 ALTER TABLE wordbooks ADD COLUMN kind TEXT NOT NULL DEFAULT 'builtin';
 "#;
 
+const MIGRATION_10: &str = r#"
+ALTER TABLE speaking_attempts ADD COLUMN pronunciation_percent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE speaking_attempts ADD COLUMN speech_rate_wpm REAL NOT NULL DEFAULT 0.0;
+"#;
+
 #[derive(Debug)]
 pub enum AppError {
     Sqlite(rusqlite::Error),
@@ -564,6 +569,17 @@ pub struct WordFeedback {
     pub word: String,
     /// "correct" | "missing" | "changed" | "extra"
     pub status: String,
+    /// 0..1 whisper token confidence for correctly produced words; `None`
+    /// for missing / changed / extra words (no reliable target audio).
+    pub pron_score: Option<f64>,
+}
+
+/// One recognized word plus the recognizer's confidence (0..1), passed from
+/// the ASR engine into the speaking attempt scorer.
+#[derive(Debug, Clone)]
+pub struct SpeakingWordScore {
+    pub word: String,
+    pub prob: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -581,6 +597,13 @@ pub struct SpeakingResult {
     pub duration_ms: i64,
     pub created_at: i64,
     pub words: Vec<WordFeedback>,
+    /// 0..100 pronunciation quality over correctly produced words (whisper
+    /// token confidence averaged, neutral 50 when a score is unavailable).
+    pub pronunciation_percent: i64,
+    /// Words per minute derived from the expected word count and duration.
+    pub speech_rate_wpm: f64,
+    /// 0..100 fluency score from the speech-rate band (80-160 wpm ideal).
+    pub fluency_percent: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -597,6 +620,7 @@ pub struct SpeakingStats {
     pub total_attempts: i64,
     pub today_attempts: i64,
     pub accuracy_percent: i64,
+    pub pronunciation_percent: i64,
     pub low_confidence_attempts: i64,
     pub total_duration_ms: i64,
     pub weakest_segments: Vec<SpeakingWeakSegment>,
@@ -686,6 +710,12 @@ fn migrate(conn: &mut Connection) -> SqliteResult<()> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_9)?;
         tx.execute_batch("PRAGMA user_version = 9;")?;
+        tx.commit()?;
+    }
+    if version < 10 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_10)?;
+        tx.execute_batch("PRAGMA user_version = 10;")?;
         tx.commit()?;
     }
     Ok(())
@@ -2578,6 +2608,7 @@ fn align_words(expected: &[String], transcribed: &[String]) -> Vec<WordFeedback>
             }
             .to_string(),
             word,
+            pron_score: None,
         })
         .collect()
 }
@@ -2593,6 +2624,7 @@ pub fn record_speaking_attempt(
     confidence: f64,
     low_confidence: bool,
     duration_ms: i64,
+    word_scores: &[SpeakingWordScore],
 ) -> Result<SpeakingResult, AppError> {
     let expected = conn
         .query_row(
@@ -2604,7 +2636,36 @@ pub fn record_speaking_attempt(
         .ok_or_else(|| AppError::NotFound("没有找到这个朗读片段。".to_string()))?;
     let expected_tokens = tokenize_speaking(&expected);
     let transcribed_tokens = tokenize_speaking(&transcribed);
-    let words = align_words(&expected_tokens, &transcribed_tokens);
+    // Best recognizer confidence per normalized word, shared by both the
+    // per-word feedback and the overall pronunciation dimension.
+    let mut best_scores = std::collections::HashMap::<String, f64>::new();
+    for score in word_scores {
+        let key = normalize_speaking_text(&score.word);
+        let entry = best_scores.entry(key).or_insert(score.prob);
+        if score.prob > *entry {
+            *entry = score.prob;
+        }
+    }
+    let words: Vec<WordFeedback> = align_words(&expected_tokens, &transcribed_tokens)
+        .into_iter()
+        .map(|feedback| {
+            let pron_score = if feedback.status == "correct" {
+                Some(
+                    best_scores
+                        .get(&normalize_speaking_text(&feedback.word))
+                        .copied()
+                        .unwrap_or(0.5),
+                )
+            } else {
+                None
+            };
+            WordFeedback {
+                word: feedback.word,
+                status: feedback.status,
+                pron_score,
+            }
+        })
+        .collect();
     let word_total = expected_tokens.len() as i64;
     let word_matches = words
         .iter()
@@ -2615,10 +2676,29 @@ pub fn record_speaking_attempt(
     } else {
         0
     };
+    let mut pron_sum = 0.0f64;
+    let mut pron_count = 0i64;
+    for word in &words {
+        if word.status == "correct" {
+            pron_sum += word.pron_score.unwrap_or(0.5);
+            pron_count += 1;
+        }
+    }
+    let pronunciation_percent = if pron_count > 0 {
+        (pron_sum / pron_count as f64 * 100.0).round() as i64
+    } else {
+        0
+    };
+    let speech_rate_wpm = if duration_ms > 0 {
+        word_total as f64 * 60_000.0 / duration_ms as f64
+    } else {
+        0.0
+    };
+    let fluency_percent = fluency_percent(speech_rate_wpm);
     let now = now_secs();
     conn.execute(
-        "INSERT INTO speaking_attempts (clip_id, segment_id, expected, transcribed, word_matches, word_total, accuracy_percent, confidence, low_confidence, duration_ms, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO speaking_attempts (clip_id, segment_id, expected, transcribed, word_matches, word_total, accuracy_percent, pronunciation_percent, speech_rate_wpm, confidence, low_confidence, duration_ms, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             clip_id,
             segment_id,
@@ -2627,6 +2707,8 @@ pub fn record_speaking_attempt(
             word_matches,
             word_total,
             accuracy_percent,
+            pronunciation_percent,
+            speech_rate_wpm,
             confidence,
             low_confidence as i64,
             duration_ms,
@@ -2647,7 +2729,32 @@ pub fn record_speaking_attempt(
         duration_ms,
         created_at: now,
         words,
+        pronunciation_percent,
+        speech_rate_wpm,
+        fluency_percent,
     })
+}
+
+/// Fluency score from the effective speech rate (words per minute).
+///
+/// 80-160 wpm is the ideal band (100); below 80 decays linearly down to 0 at
+/// 0 wpm, above 160 decays linearly to 0 at 200 wpm. The band and the
+/// "too slow / too fast" hints are deliberately conservative so beginners
+/// are not punished for reading carefully.
+fn fluency_percent(wpm: f64) -> i64 {
+    if wpm <= 0.0 {
+        return 0;
+    }
+    let score = if wpm < 80.0 {
+        wpm / 80.0 * 100.0
+    } else if wpm <= 160.0 {
+        100.0
+    } else if wpm >= 200.0 {
+        0.0
+    } else {
+        (200.0 - wpm) / 40.0 * 100.0
+    };
+    score.clamp(0.0, 100.0).round() as i64
 }
 
 pub fn get_speaking_stats(conn: &Connection) -> Result<SpeakingStats, AppError> {
@@ -2672,6 +2779,11 @@ pub fn get_speaking_stats(conn: &Connection) -> Result<SpeakingStats, AppError> 
     )?;
     let low_confidence_attempts: i64 = conn.query_row(
         "SELECT COUNT(*) FROM speaking_attempts WHERE low_confidence = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let avg_pronunciation: f64 = conn.query_row(
+        "SELECT COALESCE(AVG(pronunciation_percent), 0) FROM speaking_attempts",
         [],
         |row| row.get(0),
     )?;
@@ -2718,6 +2830,7 @@ pub fn get_speaking_stats(conn: &Connection) -> Result<SpeakingStats, AppError> 
         } else {
             0
         },
+        pronunciation_percent: avg_pronunciation.round() as i64,
         low_confidence_attempts,
         total_duration_ms,
         weakest_segments,
@@ -4111,6 +4224,7 @@ mod tests {
             0.92,
             false,
             4200,
+            &[],
         )
         .unwrap();
         assert_eq!(perfect.word_total, 8);
@@ -4128,6 +4242,7 @@ mod tests {
             0.35,
             true,
             3600,
+            &[],
         )
         .unwrap();
         assert_eq!(rough.word_matches, 6);
@@ -4157,8 +4272,93 @@ mod tests {
             0.5,
             false,
             1000,
+            &[],
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn speaking_pronunciation_and_fluency_scoring() {
+        let mut conn = test_conn();
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        // The transcribed text is missing "on" and the trailing "it", and
+        // adds "this"; only correctly produced words feed pronunciation.
+        let scores = vec![
+            SpeakingWordScore { word: "It".into(), prob: 0.95 },
+            SpeakingWordScore { word: "depends".into(), prob: 0.6 },
+            SpeakingWordScore { word: "how".into(), prob: 0.8 },
+            SpeakingWordScore { word: "you".into(), prob: 0.85 },
+            SpeakingWordScore { word: "look".into(), prob: 0.7 },
+            SpeakingWordScore { word: "at".into(), prob: 0.9 },
+            SpeakingWordScore { word: "this".into(), prob: 0.2 },
+        ];
+        let result = record_speaking_attempt(
+            &mut conn,
+            1,
+            1,
+            "it depends how you look at this".to_string(),
+            0.35,
+            true,
+            4000,
+            &scores,
+        )
+        .unwrap();
+        // accuracy: 6 of 8 expected words matched
+        assert_eq!(result.word_matches, 6);
+        assert_eq!(result.accuracy_percent, 75);
+        // pronunciation: mean of correct-word scores (0.95+0.6+0.8+0.85+0.7+0.9)/6 = 0.8
+        assert_eq!(result.pronunciation_percent, 80);
+        // correct words carry pron scores; changed/missing/extra do not
+        for word in &result.words {
+            if word.status == "correct" {
+                assert!(word.pron_score.is_some());
+            } else {
+                assert!(word.pron_score.is_none());
+            }
+        }
+        // fluency: 8 expected words in 4s -> 120 wpm (ideal band)
+        assert!((result.speech_rate_wpm - 120.0).abs() < 1e-6);
+        assert_eq!(result.fluency_percent, 100);
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+        let stats = get_speaking_stats(&conn).unwrap();
+        assert_eq!(stats.pronunciation_percent, 80);
+    }
+
+    #[test]
+    fn speaking_pronunciation_falls_back_neutral_without_scores() {
+        let mut conn = test_conn();
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        let result = record_speaking_attempt(
+            &mut conn,
+            1,
+            1,
+            "It depends on how you look at it.".to_string(),
+            0.92,
+            false,
+            4200,
+            &[],
+        )
+        .unwrap();
+        // All words correct but no recognizer scores: neutral 50 keeps the
+        // dimension non-zero and never zeroes an attempt.
+        assert_eq!(result.pronunciation_percent, 50);
+        assert!(result.words.iter().all(|w| w.pron_score == Some(0.5)));
+    }
+
+    #[test]
+    fn fluency_percent_bands() {
+        assert_eq!(fluency_percent(120.0), 100);
+        assert_eq!(fluency_percent(80.0), 100);
+        assert_eq!(fluency_percent(160.0), 100);
+        assert_eq!(fluency_percent(40.0), 50); // slow
+        assert_eq!(fluency_percent(0.0), 0);
+        assert_eq!(fluency_percent(-5.0), 0);
+        assert_eq!(fluency_percent(200.0), 0); // too fast
+        assert_eq!(fluency_percent(180.0), 50);
     }
 
     #[test]
@@ -4293,6 +4493,7 @@ mod tests {
             0.3,
             true,
             3000,
+            &[],
         )
         .unwrap();
         let now = now_secs();

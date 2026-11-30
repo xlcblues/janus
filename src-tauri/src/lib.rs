@@ -460,12 +460,20 @@ async fn evaluate_speaking(
     let engine = state.inner().asr.clone().ok_or_else(|| {
         "离线语音模型未安装：请运行 scripts/download-whisper-model.ps1 下载后重启应用。".to_string()
     })?;
-    let transcription =
-        match tauri::async_runtime::spawn_blocking(move || engine.transcribe(&wav)).await {
-            Ok(Ok(transcription)) => transcription,
+    let (transcription, word_scores) =
+        match tauri::async_runtime::spawn_blocking(move || engine.transcribe_with_scores(&wav)).await
+        {
+            Ok(Ok(result)) => result,
             Ok(Err(message)) => return Err(message),
             Err(error) => return Err(format!("语音识别任务执行失败：{error}")),
         };
+    let word_scores: Vec<db::SpeakingWordScore> = word_scores
+        .iter()
+        .map(|score| db::SpeakingWordScore {
+            word: score.word.clone(),
+            prob: score.prob as f64,
+        })
+        .collect();
     with_db_write(state.inner(), |conn| {
         db::record_speaking_attempt(
             conn,
@@ -475,6 +483,7 @@ async fn evaluate_speaking(
             transcription.confidence as f64,
             transcription.low_confidence,
             duration_ms,
+            &word_scores,
         )
     })
 }

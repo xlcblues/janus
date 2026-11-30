@@ -29,7 +29,7 @@ vi.mock("../lib/recorder", () => ({
 
 vi.mock("../lib/api", () => ({
   PREVIEW_MESSAGE: "当前为浏览器预览模式",
-  emptyConversationSettings: { base_url: "", api_key: "", model: "" },
+  emptyConversationSettings: { base_url: "", api_key: "", model: "", auto_read: true },
   emptyConversationStats: {
     total_sessions: 0,
     total_turns: 0,
@@ -61,6 +61,7 @@ const settings: ConversationSettings = {
   base_url: "https://api.example.com/v1",
   api_key: "sk-test",
   model: "gpt-test",
+  auto_read: false,
 };
 
 const stats: ConversationStats = {
@@ -121,6 +122,7 @@ beforeEach(() => {
 
 describe("ConversationPage streaming", () => {
   it("streams assistant reply deltas, supports cancellation, and keeps partial content", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
     let onDelta: ((delta: string) => void) | undefined;
     let resolveStream: ((result: StreamedTurnResult) => void) | undefined;
     vi.mocked(api.streamConversationMessage).mockImplementation(
@@ -229,4 +231,97 @@ describe("ConversationPage streaming", () => {
     expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /朗读/ })).toBeInTheDocument();
   });
+  it("auto-reads AI replies in sentence chunks when enabled", async () => {
+    vi.mocked(api.getConversationSettings).mockResolvedValue({ ...settings, auto_read: true });
+    vi.mocked(api.synthesizeSpeech).mockResolvedValue([0x49, 0x44, 0x33, 0x03]);
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:mock-tts"),
+      revokeObjectURL: vi.fn(),
+    });
+    let playing = false;
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(function (this: HTMLMediaElement) {
+        playing = true;
+        setTimeout(() => {
+          playing = false;
+          this.dispatchEvent(new Event("ended"));
+        }, 10);
+        return Promise.resolve();
+      });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {
+      playing = false;
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", {
+      configurable: true,
+      get: () => !playing,
+    });
+
+    let onDelta: ((delta: string) => void) | undefined;
+    let resolveStream: ((result: StreamedTurnResult) => void) | undefined;
+    vi.mocked(api.streamConversationMessage).mockImplementation(
+      (_sessionId: number, _content: string, callback: (delta: string) => void) => {
+        onDelta = callback;
+        return new Promise((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+    );
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+
+    // greeting is read aloud automatically
+    await waitFor(() =>
+      expect(api.synthesizeSpeech).toHaveBeenCalledWith("Hello! How can I help you today?"),
+    );
+
+    // streamed reply is read in complete-sentence chunks
+    const input = await screen.findByPlaceholderText(/输入英文/);
+    fireEvent.change(input, { target: { value: "Excuse me, where is gate 12?" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送/ }));
+
+    act(() => {
+      onDelta!("Hello there! ");
+      onDelta!("Gate 12 is this way.");
+    });
+    await waitFor(() => expect(api.synthesizeSpeech).toHaveBeenCalledWith("Hello there!"));
+    await waitFor(() =>
+      expect(api.synthesizeSpeech).toHaveBeenCalledWith("Gate 12 is this way."),
+    );
+    await waitFor(() => expect(playSpy).toHaveBeenCalled());
+
+    const userMessage: ConversationMessage = {
+      id: 2,
+      session_id: 7,
+      role: "user",
+      content: "Excuse me, where is gate 12?",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    const assistantMessage: ConversationMessage = {
+      id: 3,
+      session_id: 7,
+      role: "assistant",
+      content: "Hello there! Gate 12 is this way.",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    act(() => {
+      resolveStream!({
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        turn_count: 1,
+        interrupted: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Hello there! Gate 12 is this way.").length).toBeGreaterThan(0);
+    });
+    expect(api.synthesizeSpeech).toHaveBeenCalledTimes(3);
+  });
+
 });

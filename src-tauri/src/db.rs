@@ -2729,6 +2729,7 @@ pub struct ConversationSettings {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub auto_read: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2816,12 +2817,14 @@ pub fn get_conversation_settings(conn: &Connection) -> Result<ConversationSettin
         base_url: DEFAULT_BASE_URL.to_string(),
         api_key: String::new(),
         model: DEFAULT_MODEL.to_string(),
+        auto_read: true,
     };
     for (key, value) in rows {
         match key.as_str() {
             "base_url" => settings.base_url = value,
             "api_key" => settings.api_key = value,
             "model" => settings.model = value,
+            "auto_read" => settings.auto_read = value == "1",
             _ => {}
         }
     }
@@ -2837,6 +2840,7 @@ pub fn save_conversation_settings(
         ("base_url", settings.base_url.trim()),
         ("api_key", settings.api_key.trim()),
         ("model", settings.model.trim()),
+        ("auto_read", if settings.auto_read { "1" } else { "0" }),
     ] {
         tx.execute(
             "INSERT INTO conversation_settings (key, value) VALUES (?1, ?2)
@@ -3749,12 +3753,14 @@ mod tests {
             base_url: "https://api.deepseek.com/v1".to_string(),
             api_key: "sk-test".to_string(),
             model: "deepseek-chat".to_string(),
+            auto_read: false,
         };
         save_conversation_settings(&mut conn, &settings).unwrap();
         let loaded = get_conversation_settings(&conn).unwrap();
         assert_eq!(loaded.base_url, settings.base_url);
         assert_eq!(loaded.api_key, settings.api_key);
         assert_eq!(loaded.model, settings.model);
+        assert!(!loaded.auto_read);
     }
 
     #[test]
@@ -3764,6 +3770,7 @@ mod tests {
         assert!(!settings.base_url.is_empty());
         assert!(settings.api_key.is_empty());
         assert!(!settings.model.is_empty());
+        assert!(settings.auto_read);
     }
 
     #[test]

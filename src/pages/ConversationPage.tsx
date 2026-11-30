@@ -54,6 +54,31 @@ function parseStoredCorrection(message: ConversationMessage): Correction | null 
   return null;
 }
 
+/** 从累积的流式文本中切出完整句子（英文句号/问号/感叹号、中文句号/问号/感叹号与换行）。 */
+const SENTENCE_BOUNDARY = new Set([".", "!", "?", "。", "！", "？", "\n"]);
+function takeSentences(buffer: string): { sentences: string[]; rest: string } {
+  const sentences: string[] = [];
+  let start = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (SENTENCE_BOUNDARY.has(buffer[i])) {
+      const end = i + 1;
+      const piece = buffer.slice(start, end).trim();
+      if (piece) sentences.push(piece);
+      start = end;
+    }
+  }
+  const rest = buffer.slice(start);
+  // 剩余部分无边界且过长时，在最后一个空格处强制切分，控制首音频延迟
+  if (rest.length > 200) {
+    const space = rest.lastIndexOf(" ", 200);
+    const end = space > 0 ? space : 200;
+    const piece = rest.slice(0, end).trim();
+    if (piece) sentences.push(piece);
+    return { sentences, rest: rest.slice(end) };
+  }
+  return { sentences, rest };
+}
+
 export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps) {
   const [scenes, setScenes] = useState<ConversationScene[]>([]);
   const [sessions, setSessions] = useState<ConversationSessionSummary[]>([]);
@@ -90,6 +115,13 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const speechRef = useRef<HTMLAudioElement | null>(null);
   const [speechUrl, setSpeechUrl] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<number | null>(null);
+  // AI 回复朗读队列（自动朗读与手动朗读共用）
+  const ttsQueueRef = useRef<{ text: string; speakId: number }[]>([]);
+  const ttsActiveRef = useRef(false);
+  const ttsTokenRef = useRef(0);
+  const ttsWakeRef = useRef<(() => void) | null>(null);
+  const ttsBufferRef = useRef("");
+  const suppressTtsRef = useRef(false);
 
   // 设置面板
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -158,6 +190,8 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   }, []);
 
   const handleStartScene = async (sceneId: number) => {
+    stopTts();
+    ttsBufferRef.current = "";
     setSending(true);
     setNotice(null);
     try {
@@ -166,6 +200,9 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       setActiveScene(scenes.find((item) => item.id === sceneId) ?? null);
       setMessages([result.greeting]);
       setDraft("");
+      if (settings.auto_read) {
+        enqueueTts(result.greeting.content, result.greeting.id);
+      }
     } catch (error) {
       setNotice(toUserMessage(error));
     } finally {
@@ -174,6 +211,8 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   };
 
   const handleOpenSession = async (sessionId: number) => {
+    stopTts();
+    ttsBufferRef.current = "";
     setSending(true);
     setNotice(null);
     try {
@@ -196,6 +235,8 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
 
   const handleEndSession = async () => {
     if (!session) return;
+    stopTts();
+    ttsBufferRef.current = "";
     setSending(true);
     try {
       const ended = await api.endConversation(session.id);
@@ -235,6 +276,8 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const sendTurn = async (raw: string) => {
     const content = raw.trim();
     if (!content || !session || sending) return;
+    const autoReadNow = settings.auto_read;
+    suppressTtsRef.current = false;
     setSending(true);
     setNotice(null);
     streamingRef.current = "";
@@ -244,12 +287,34 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       const result = await api.streamConversationMessage(session.id, content, (delta) => {
         streamingRef.current += delta;
         setStreamingText(streamingRef.current);
+        if (autoReadNow && !suppressTtsRef.current) {
+          ttsBufferRef.current += delta;
+          const { sentences, rest } = takeSentences(ttsBufferRef.current);
+          ttsBufferRef.current = rest;
+          for (const sentence of sentences) {
+            enqueueTts(sentence, -1);
+          }
+        }
       });
       setMessages((prev) => [...prev, result.user_message, result.assistant_message]);
       setDraft("");
       setSession((prev) => (prev ? { ...prev, turn_count: result.turn_count } : prev));
       if (result.interrupted) {
         setNotice("回复生成已中断，已保留已生成的内容。");
+      }
+      if (autoReadNow) {
+        if (suppressTtsRef.current) {
+          suppressTtsRef.current = false;
+        } else {
+          const rest = ttsBufferRef.current.trim();
+          if (rest) {
+            enqueueTts(rest, -1);
+          }
+        }
+        ttsBufferRef.current = "";
+        retagTts(result.assistant_message.id);
+      } else {
+        ttsBufferRef.current = "";
       }
       void analyzeTurn(result.user_message);
     } catch (error) {
@@ -259,10 +324,15 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       setStreamingText(null);
       setStreamingUserText(null);
       streamingRef.current = "";
+      if (!autoReadNow) {
+        ttsBufferRef.current = "";
+      }
     }
   };
 
   const handleCancelReply = () => {
+    stopTts();
+    ttsBufferRef.current = "";
     void api.cancelConversationStream().catch(() => {
       setNotice("取消失败，请稍后重试。");
     });
@@ -277,6 +347,9 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
 
   const handleStartRecording = async () => {
     setNotice(null);
+    // 语音打断：开始说话时停止 AI 自动朗读，并抑制本次回复剩余内容的朗读
+    suppressTtsRef.current = true;
+    stopTts();
     try {
       await recorder.start();
     } catch (error) {
@@ -285,6 +358,7 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   };
 
   const handleStopRecording = async () => {
+    stopTts();
     const result = recorder.stop();
     if (!result) return;
     if (playbackUrl) URL.revokeObjectURL(playbackUrl);
@@ -314,31 +388,104 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     void audio.play();
   };
 
-  const handleSpeakTurn = async (content: string, speakId: number) => {
-    const audio = speechRef.current;
-    if (audio && speakingId === speakId && !audio.paused) {
-      audio.pause();
-      audio.currentTime = 0;
-      setSpeakingId(null);
-      return;
-    }
-    setNotice(null);
-    try {
-      const bytes = await api.synthesizeSpeech(content);
-      if (!bytes.length) {
-        setNotice("语音朗读暂不可用：AI 语音服务未返回音频数据。");
+  /** 等待当前音频播放结束；被 stopTts 打断时立即返回。 */
+  const waitForEnded = (audio: HTMLAudioElement, token: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (token !== ttsTokenRef.current) {
+        resolve();
         return;
       }
-      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
-      setSpeechUrl(url);
-      setSpeakingId(speakId);
-      if (audio) {
-        audio.src = url;
-        void audio.play();
-      }
+      const done = () => {
+        audio.removeEventListener("ended", onEnded);
+        audio.removeEventListener("error", onError);
+        if (ttsWakeRef.current === done) ttsWakeRef.current = null;
+        resolve();
+      };
+      const onEnded = () => done();
+      const onError = () => done();
+      ttsWakeRef.current = done;
+      audio.addEventListener("ended", onEnded);
+      audio.addEventListener("error", onError);
+    });
+
+  /** 停止当前朗读并清空待读队列（语音打断 / 取消生成 / 手动切换共用）。 */
+  const stopTts = () => {
+    ttsTokenRef.current += 1;
+    ttsQueueRef.current = [];
+    const audio = speechRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    setSpeakingId(null);
+    const wake = ttsWakeRef.current;
+    if (wake) wake();
+  };
+
+  const playChunk = async (text: string, speakId: number, token: number): Promise<boolean> => {
+    if (token !== ttsTokenRef.current) return false;
+    let bytes: number[];
+    try {
+      bytes = await api.synthesizeSpeech(text);
     } catch (error) {
       setNotice(toUserMessage(error));
+      return false;
     }
+    if (token !== ttsTokenRef.current) return false;
+    if (!bytes || !bytes.length) {
+      setNotice("语音朗读暂不可用：AI 语音服务未返回音频数据。");
+      return false;
+    }
+    const audio = speechRef.current;
+    if (!audio) return false;
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
+    setSpeechUrl(url);
+    setSpeakingId(speakId);
+    audio.src = url;
+    void audio.play().catch(() => stopTts());
+    await waitForEnded(audio, token);
+    return true;
+  };
+
+  /** 依次朗读队列中的片段；打断（token 变化）后立即停止。 */
+  const flushTts = async () => {
+    if (ttsActiveRef.current) return;
+    ttsActiveRef.current = true;
+    const token = ttsTokenRef.current;
+    try {
+      while (ttsQueueRef.current.length > 0 && token === ttsTokenRef.current) {
+        const chunk = ttsQueueRef.current.shift()!;
+        const ok = await playChunk(chunk.text, chunk.speakId, token);
+        if (!ok) break;
+      }
+    } finally {
+      ttsActiveRef.current = false;
+      if (token === ttsTokenRef.current) setSpeakingId(null);
+    }
+  };
+
+  const enqueueTts = (text: string, speakId: number) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    ttsQueueRef.current.push({ text: trimmed, speakId });
+    void flushTts();
+  };
+
+  /** 流式自动朗读结束后，把仍使用临时 id（-1）的片段改绑到真实消息 id。 */
+  const retagTts = (speakId: number) => {
+    ttsQueueRef.current = ttsQueueRef.current.map((chunk) =>
+      chunk.speakId === -1 ? { ...chunk, speakId } : chunk,
+    );
+    setSpeakingId((prev) => (prev === -1 ? speakId : prev));
+  };
+
+  const handleSpeakTurn = (content: string, speakId: number) => {
+    if (speakingId === speakId && speechRef.current && !speechRef.current.paused) {
+      stopTts();
+      return;
+    }
+    stopTts();
+    enqueueTts(content, speakId);
   };
 
   const handleTestConnection = async () => {
@@ -473,6 +620,16 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
                 }
                 placeholder="gpt-4o-mini"
               />
+            </label>
+            <label className="conversation-settings-checkbox">
+              <input
+                type="checkbox"
+                checked={draftSettings.auto_read}
+                onChange={(event) =>
+                  setDraftSettings({ ...draftSettings, auto_read: event.target.checked })
+                }
+              />
+              <span>自动朗读 AI 回复（说话时可打断）</span>
             </label>
             <div className="conversation-settings-actions">
               <button

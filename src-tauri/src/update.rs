@@ -79,7 +79,7 @@ pub fn check_for_update(current: &str, repo: &str) -> Result<UpdateCheck, String
         .build();
     let body = agent
         .get(&url)
-        .set("User-Agent", "Janus/1.0.0")
+        .set("User-Agent", "Janus/1.0.1")
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|error| format!("检查更新失败，请检查网络后重试（{error}）。"))?

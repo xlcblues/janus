@@ -403,7 +403,7 @@ pub struct DailyQueue {
     pub cards: Vec<WordCard>,
     pub new_count: i64,
     pub review_count: i64,
-    pub total_done_today: i64,
+    pub completed_today: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1411,6 +1411,7 @@ pub fn get_daily_queue(conn: &Connection, limit: Option<i64>) -> Result<DailyQue
     let config = get_learning_config(conn)?;
     let now = now_secs();
     let today_start = now - (now % 86400);
+    let today_end = today_start + 86400;
     // 每日学习总量：先算当日到期复习数，总量减去复习数即为今日新学数（复习优先）。
     let total_limit = config.daily_total.max(0).min(300) as usize;
     let queue_limit = limit.unwrap_or(total_limit as i64).clamp(1, 500) as usize;
@@ -1439,14 +1440,15 @@ pub fn get_daily_queue(conn: &Connection, limit: Option<i64>) -> Result<DailyQue
         Vec::new()
     };
 
-    // 3) 削峰填谷：到期复习不足时，把未来 7 天内将到期的复习提前少量分散到今天
-    //    （提前量不超过剩余额度的一半），避免某天集体到期导致复习扎堆，同时给新词留足空间。
+    // 3) 削峰填谷：到期复习不足时，只把今天稍后到期（当天 24 点前）的复习提前少量分散到今天，
+    //    不提前拉取明天及以后的复习，避免重启后「明天才到期」的词被误算进今日队列。
+    //    （提前量不超过剩余额度的一半），同时给新词留足空间。
     let mut review_cards = due_cards;
     if review_cards.len() < total_limit {
         let remaining = total_limit - review_cards.len();
         let preload_cap = remaining / 2;
         if preload_cap > 0 {
-            let window_end = now + 7 * 86400;
+            let window_end = today_end;
             let sql = format!(
                 "{WORD_CARD_SELECT} WHERE s.due_at > ? AND s.due_at <= ? AND s.stage IN ('learning','reviewing') {scope}
                  ORDER BY s.due_at ASC, w.id ASC LIMIT ?"
@@ -1504,17 +1506,22 @@ pub fn get_daily_queue(conn: &Connection, limit: Option<i64>) -> Result<DailyQue
     let review_count = review_idx.min(queue_limit);
     let new_count = new_idx.min(queue_limit.saturating_sub(review_count));
 
-    let total_done_today: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM study_events WHERE kind = 'word_review' AND created_at >= ?1",
-        [today_start],
-        |row| row.get(0),
+    // 今日已完成数：今天答过、且下次复习排在明天或以后（或已掌握）的单词数，
+    // 不含今天稍后还要当次重学的（重来 / 隔几个模糊）。
+    let completed_today: i64 = scoped_count(
+        conn,
+        "s.due_at > ?2 AND EXISTS (
+            SELECT 1 FROM study_events e
+            WHERE e.kind = 'word_review' AND e.ref_id = s.word_id AND e.created_at >= ?1
+        )",
+        &[&today_start, &today_end],
     )?;
 
     Ok(DailyQueue {
         cards,
         new_count: new_count as i64,
         review_count: review_count as i64,
-        total_done_today,
+        completed_today,
     })
 }
 
@@ -5048,7 +5055,7 @@ digit1word|/x/|数字词|No.|不行。\n\n";
         assert!(queue.new_count <= 14);
         assert!(queue.review_count >= 1);
         assert!(queue.cards.len() <= 15);
-        assert!(queue.total_done_today >= 0);
+        assert!(queue.completed_today >= 0);
     }
 
     #[test]
@@ -5495,7 +5502,7 @@ digit1word|/x/|数字词|No.|不行。\n\n";
     }
 
     #[test]
-    fn daily_queue_preloads_early_reviews() {
+    fn daily_queue_does_not_preload_future_reviews() {
         let mut conn = test_conn();
         let config = LearningConfig {
             enabled: true,
@@ -5506,7 +5513,7 @@ digit1word|/x/|数字词|No.|不行。\n\n";
         };
         save_learning_config(&mut conn, &config).unwrap();
         let now = now_secs();
-        // 未来 2 天内到期的复习：今天到期不足配额时提前分散到今天，避免扎堆。
+        // 未来 2 天到期的复习不应被提前拉进今天的队列（重启后不能误弹）。
         for id in 1..=3 {
             conn.execute(
                 "UPDATE word_states SET stage = 'reviewing', interval_days = 3, due_at = ?1
@@ -5522,9 +5529,79 @@ digit1word|/x/|数字词|No.|不行。\n\n";
             .map(|c| c.id)
             .filter(|id| (1..=3).contains(id))
             .collect();
-        assert_eq!(future_ids.len(), 3);
-        assert!(queue.review_count >= 3);
-        assert!(queue.new_count >= 0);
+        assert_eq!(future_ids.len(), 0);
+    }
+
+    #[test]
+    fn daily_queue_preloads_today_due_reviews() {
+        let mut conn = test_conn();
+        let config = LearningConfig {
+            enabled: true,
+            book_codes: vec!["senior".to_string(), "college".to_string()],
+            selection_mode: "random".to_string(),
+            custom_word_ids: Vec::new(),
+            daily_total: 7,
+        };
+        save_learning_config(&mut conn, &config).unwrap();
+        let now = now_secs();
+        let today_end = now - (now % 86400) + 86400;
+        // 今天稍后（当天 24 点前）到期的复习：到期不足配额时提前分散到今天，避免扎堆。
+        for id in 1..=3 {
+            let due = if id <= 2 { today_end - 60 } else { now + 2 * 86400 };
+            conn.execute(
+                "UPDATE word_states SET stage = 'reviewing', interval_days = 3, due_at = ?1
+                 WHERE word_id = ?2",
+                params![due, id],
+            )
+            .unwrap();
+        }
+        let queue = get_daily_queue(&conn, Some(10)).unwrap();
+        let today_ids: Vec<i64> = queue
+            .cards
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| (1..=2).contains(id))
+            .collect();
+        let future_ids: Vec<i64> = queue
+            .cards
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| *id == 3)
+            .collect();
+        assert_eq!(today_ids.len(), 2);
+        assert_eq!(future_ids.len(), 0);
+        assert!(queue.review_count >= 2);
+    }
+
+    #[test]
+    fn daily_queue_counts_completed_today() {
+        let mut conn = test_conn();
+        let config = LearningConfig {
+            enabled: true,
+            book_codes: vec!["senior".to_string(), "college".to_string()],
+            selection_mode: "random".to_string(),
+            custom_word_ids: Vec::new(),
+            daily_total: 7,
+        };
+        save_learning_config(&mut conn, &config).unwrap();
+        // 两个单词今天各答「认识」两次（重来后确认完成）→ 都应计入今日已完成。
+        answer_word(&mut conn, 1, 1, 5000).unwrap();
+        answer_word(&mut conn, 1, 3, 5000).unwrap();
+        answer_word(&mut conn, 1, 3, 5000).unwrap();
+        answer_word(&mut conn, 2, 1, 5000).unwrap();
+        answer_word(&mut conn, 2, 3, 5000).unwrap();
+        answer_word(&mut conn, 2, 3, 5000).unwrap();
+        let queue = get_daily_queue(&conn, Some(10)).unwrap();
+        assert_eq!(queue.completed_today, 2);
+        // 重来后只答了一次认识（确认期，明天到期）也应计入：due 在明天。
+        answer_word(&mut conn, 3, 1, 5000).unwrap();
+        answer_word(&mut conn, 3, 3, 5000).unwrap();
+        let queue = get_daily_queue(&conn, Some(10)).unwrap();
+        assert_eq!(queue.completed_today, 3);
+        // 仅重来（今天稍后当次重学）不计入已完成。
+        answer_word(&mut conn, 4, 1, 5000).unwrap();
+        let queue = get_daily_queue(&conn, Some(10)).unwrap();
+        assert_eq!(queue.completed_today, 3);
     }
 
     #[test]

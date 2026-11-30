@@ -44,7 +44,7 @@ const queue = (cards: WordCard[]) => ({
   cards,
   new_count: 0,
   review_count: cards.length,
-  total_done_today: 0,
+  completed_today: 0,
 });
 
 const overview = {
@@ -245,5 +245,21 @@ describe("WordsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /认识/ }));
     expect(await screen.findByText("alpha")).toBeInTheDocument();
     expect(screen.getByText("4 / 4")).toBeInTheDocument();
+  });
+
+  it("shows daily study and completed counts instead of complex stats", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([makeCard({ id: 1, word: "alpha" })]),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    await screen.findByText("alpha");
+    const stats = document.querySelector(".learning-heading-stats");
+    expect(stats?.textContent).toContain("10");
+    expect(stats?.textContent).toContain("每日学习");
+    expect(stats?.textContent).toContain("0");
+    expect(stats?.textContent).toContain("已完成");
+    expect(screen.queryByText(/到期/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已掌握/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/新词/)).not.toBeInTheDocument();
   });
 });

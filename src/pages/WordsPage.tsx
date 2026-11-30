@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, BookmarkCheck, BookOpen, RotateCcw, Trash2 } from "lucide-react";
 import { api, PREVIEW_MESSAGE, toUserMessage } from "../lib/api";
-import type { DailyQueue, LearningConfig, Overview, WordCard, Wordbook } from "../lib/api";
+import type { DailyQueue, LearningConfig, WordCard, Wordbook } from "../lib/api";
 import type { NavId } from "../data/navigation";
 
 type RatingOption = {
@@ -52,7 +52,6 @@ function nextReviewText(card: WordCard): string {
 }
 
 export function WordsPage({ onNotify }: WordsPageProps) {
-  const [overview, setOverview] = useState<Overview | null>(null);
   const [dailyQueue, setDailyQueue] = useState<DailyQueue | null>(null);
   const [wordbooks, setWordbooks] = useState<Wordbook[]>([]);
   const [learningConfig, setLearningConfig] = useState<LearningConfig | null>(null);
@@ -66,12 +65,10 @@ export function WordsPage({ onNotify }: WordsPageProps) {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextOverview, nextBooks, nextConfig] = await Promise.all([
-        api.getOverview(),
+      const [nextBooks, nextConfig] = await Promise.all([
         api.getWordbooks(),
         api.getLearningConfig(),
       ]);
-      setOverview(nextOverview);
       setWordbooks(nextBooks);
       setLearningConfig(nextConfig);
       // 每日队列按「每日学习总量」一次性加载本日计划，避免每次只出固定 10 个。
@@ -130,9 +127,10 @@ export function WordsPage({ onNotify }: WordsPageProps) {
         setFlipped(false);
       }
       try {
-        setOverview(await api.getOverview());
+        const nextQueue = await api.getDailyQueue(learningConfig?.daily_total ?? 30);
+        setDailyQueue((prev) => (prev ? { ...prev, completed_today: nextQueue.completed_today } : nextQueue));
       } catch {
-        /* 概览刷新失败不阻断复习流程 */
+        /* 完成数刷新失败不阻断复习流程 */
       }
     } catch (error) {
       setNotice(toUserMessage(error));
@@ -173,9 +171,10 @@ export function WordsPage({ onNotify }: WordsPageProps) {
       setQueue((items) => items.filter((item) => item.id !== current.id));
       setFlipped(false);
       try {
-        setOverview(await api.getOverview());
+        const nextQueue = await api.getDailyQueue(learningConfig?.daily_total ?? 30);
+        setDailyQueue((prev) => (prev ? { ...prev, completed_today: nextQueue.completed_today } : nextQueue));
       } catch {
-        /* 概览刷新失败不阻断删除流程 */
+        /* 完成数刷新失败不阻断删除流程 */
       }
     } catch (error) {
       setNotice(toUserMessage(error));
@@ -196,18 +195,11 @@ export function WordsPage({ onNotify }: WordsPageProps) {
           <p>间隔重复、词义与语境。按真实记忆反馈推进，不伪造评分。</p>
         </div>
         <div className="learning-heading-stats">
-          {overview ? (
-            <>
-              <span><b>{overview.due_words}</b> 到期</span>
-              <span><b>{overview.mastered_words}</b> 已掌握</span>
-              <span><b>{overview.learned_words}</b> 学过</span>
-            </>
+          {learningConfig ? (
+            <span><b>{learningConfig.daily_total}</b> 每日学习</span>
           ) : null}
           {dailyQueue ? (
-            <>
-              <span><b>{dailyQueue.new_count}</b> 新词</span>
-              <span><b>{dailyQueue.review_count}</b> 复习</span>
-            </>
+            <span><b>{dailyQueue.completed_today}</b> 已完成</span>
           ) : null}
         </div>
       </section>

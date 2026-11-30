@@ -457,7 +457,7 @@ export interface DailyQueue {
   cards: WordCard[];
   new_count: number;
   review_count: number;
-  total_done_today: number;
+  completed_today: number;
 }
 
 export interface WordbookCatalogEntry {

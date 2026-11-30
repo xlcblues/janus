@@ -2689,6 +2689,27 @@
   color: var(--accent-ink);
   font-size: 12px;
   font-weight: 600;
+}
+
+.download-status {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.download-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.download-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
 
 /* ---- M28 云同步 ---- */
 
@@ -2768,7 +2789,6 @@
   color: var(--text-3);
   font: 500 10px/16px var(--font-mono);
   overflow-wrap: anywhere;
-}
 }
 
 

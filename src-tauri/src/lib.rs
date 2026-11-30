@@ -1050,6 +1050,24 @@ fn check_for_update(app: tauri::AppHandle) -> Result<update::UpdateCheck, String
 }
 
 #[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    asset_name: String,
+) -> Result<update::DownloadResult, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || update::download_installer(&app, &data_dir, &url, &asset_name))
+        .await
+        .map_err(|error| format!("下载任务执行失败：{error}"))?
+}
+
+#[tauri::command]
+fn install_update(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+    update::install_downloaded(&app, &file_path)
+}
+
+#[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("仅支持打开 http(s) 链接。".to_string());
@@ -1253,6 +1271,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             get_app_version,
             get_app_data_dir,
             check_for_update,
+            download_update,
+            install_update,
             open_url
         ])
 }

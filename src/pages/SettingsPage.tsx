@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bell, CloudSync, Download, Library, Mic, Save } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { isTauriRuntime } from "../lib/desktop";
 import {
   api,
   emptyLearningConfig,
@@ -16,6 +18,7 @@ import type {
   SyncSettings,
   SyncTestResult,
   UpdateCheck,
+  DownloadProgress,
   Wordbook,
   WordbookCatalogEntry,
 } from "../lib/api";
@@ -43,6 +46,23 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let unlisten: (() => void) | undefined;
+    listen<DownloadProgress>("download-progress", (event) => {
+      setDownloadProgress(event.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(emptySyncSettings);
   const [syncTesting, setSyncTesting] = useState(false);
   const [syncSyncing, setSyncSyncing] = useState(false);
@@ -183,6 +203,43 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   const handleOpenDownload = () => {
     if (!updateCheck?.download_url) return;
     api.openUrl(updateCheck.download_url).catch((error) => setUpdateError(toUserMessage(error)));
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!updateCheck?.has_update || !updateCheck.download_url) return;
+    setDownloading(true);
+    setDownloadProgress(null);
+    setUpdateError(null);
+    try {
+      const result = await api.downloadUpdate(
+        updateCheck.download_url,
+        updateCheck.asset_name ?? "",
+      );
+      setDownloadedPath(result.file_path);
+      onNotify(`安装包下载完成（${result.asset_name}），可点击「安装更新」开始安装。`);
+    } catch (error) {
+      setUpdateError(toUserMessage(error));
+    } finally {
+      setDownloading(false);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!downloadedPath) return;
+    const confirmed = window.confirm(
+      "即将退出 Janus 并启动安装程序，安装完成后请重新打开应用。是否继续？",
+    );
+    if (!confirmed) return;
+    setInstalling(true);
+    setUpdateError(null);
+    try {
+      await api.installUpdate(downloadedPath);
+      onNotify("安装程序已启动，Janus 即将退出…");
+    } catch (error) {
+      setUpdateError(toUserMessage(error));
+      setInstalling(false);
+    }
   };
 
   const handleTestSync = async () => {
@@ -463,7 +520,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             <span>release</span>
           </div>
           <div className="settings-panel-body">
-            <p className="settings-hint">查看当前版本与数据目录；有新版时可跳转 GitHub Releases 下载。</p>
+            <p className="settings-hint">查看当前版本与数据目录；有新版时可在应用内直接下载并安装 Windows 安装包。</p>
             <div className="settings-about-row">
               <span className="settings-about-label">应用版本</span>
               <span className="settings-about-value">{appVersion ?? "仅桌面应用可用"}</span>
@@ -479,20 +536,57 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                 type="button"
                 className="button-secondary"
                 onClick={() => void handleCheckUpdate()}
-                disabled={checkingUpdate}
+                disabled={checkingUpdate || downloading}
               >
                 {checkingUpdate ? "检查中…" : "检查更新"}
               </button>
               {updateCheck ? (
                 updateCheck.has_update ? (
-                  <button type="button" className="button-primary" onClick={() => void handleOpenDownload()}>
-                    前往下载 v{updateCheck.latest}
-                  </button>
+                  updateCheck.download_url.endsWith(".exe") ? (
+                    downloadedPath ? (
+                      <button
+                        type="button"
+                        className="button-primary"
+                        onClick={() => void handleInstallUpdate()}
+                        disabled={installing}
+                      >
+                        {installing ? "正在启动安装…" : `安装更新 v${updateCheck.latest}`}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button-primary"
+                        onClick={() => void handleDownloadUpdate()}
+                        disabled={downloading}
+                      >
+                        {downloading ? "下载中…" : `下载并安装 v${updateCheck.latest}`}
+                      </button>
+                    )
+                  ) : (
+                    <button type="button" className="button-primary" onClick={() => void handleOpenDownload()}>
+                      前往下载 v{updateCheck.latest}
+                    </button>
+                  )
                 ) : (
                   <span className="settings-update-ok">已是最新版本 v{updateCheck.latest}</span>
                 )
               ) : null}
             </div>
+            {downloading ? (
+              <div className="download-status">
+                <div className="download-progress">
+                  <div
+                    className="download-progress-bar"
+                    style={{ width: `${downloadProgress?.percent ?? 0}%` }}
+                  />
+                </div>
+                <p className="settings-mic-hint">
+                  {downloadProgress
+                    ? `正在下载安装包 ${Math.round(downloadProgress.percent)}%…`
+                    : "正在连接下载服务器…"}
+                </p>
+              </div>
+            ) : null}
             {updateCheck?.published_at ? (
               <p className="settings-mic-hint">
                 最新版本发布于 {new Date(updateCheck.published_at).toLocaleDateString("zh-CN")}。

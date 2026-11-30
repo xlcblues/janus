@@ -3,10 +3,24 @@
 //! Version parsing/comparison and a lightweight GitHub Releases check are kept
 //! pure (unit-testable); the network call is a thin `ureq` GET with explicit
 //! timeouts and a user-facing Chinese error on failure.
+//!
+//! M30: in-app download & install. The latest-release payload now includes
+//! `assets` so the frontend can download the Windows installer inside the app
+//! instead of jumping to the GitHub releases page.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::time::Duration;
+use tauri::Emitter;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub browser_download_url: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseInfo {
@@ -14,6 +28,8 @@ pub struct ReleaseInfo {
     pub html_url: String,
     #[serde(default)]
     pub published_at: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,8 +37,26 @@ pub struct UpdateCheck {
     pub current: String,
     pub latest: String,
     pub has_update: bool,
+    /// 直接安装包地址；未找到安装包时回退为 releases 页面地址。
     pub download_url: String,
+    /// 安装包文件名；`None` 表示该版本没有可用的安装包，只能跳转页面。
+    pub asset_name: Option<String>,
     pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadProgress {
+    pub percent: f64,
+    pub downloaded: u64,
+    pub total: u64,
+    pub asset_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadResult {
+    pub file_path: String,
+    pub asset_name: String,
+    pub size_bytes: u64,
 }
 
 /// 把 "v1.2.3-beta.1" 这类版本串拆成数字段：去掉 v 前缀，
@@ -52,6 +86,20 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
+/// 从 release assets 中选择 Windows 安装包（`-setup.exe`），优先 x64。
+pub fn installer_asset(release: &ReleaseInfo) -> Option<&ReleaseAsset> {
+    let candidates: Vec<&ReleaseAsset> = release
+        .assets
+        .iter()
+        .filter(|asset| asset.name.to_ascii_lowercase().ends_with("-setup.exe"))
+        .collect();
+    candidates
+        .iter()
+        .find(|asset| asset.name.to_ascii_lowercase().contains("x64"))
+        .or_else(|| candidates.first())
+        .copied()
+}
+
 pub fn parse_release_payload(payload: &str) -> Result<ReleaseInfo, String> {
     serde_json::from_str(payload)
         .map_err(|error| format!("无法解析版本信息（{error}）。"))
@@ -60,11 +108,15 @@ pub fn parse_release_payload(payload: &str) -> Result<ReleaseInfo, String> {
 pub fn resolve_update(current: &str, release: &ReleaseInfo) -> UpdateCheck {
     let latest = release.tag_name.trim_start_matches(['v', 'V']).to_string();
     let has_update = compare_versions(&latest, current) == Ordering::Greater;
+    let asset = installer_asset(release);
     UpdateCheck {
         current: current.to_string(),
         latest,
         has_update,
-        download_url: release.html_url.clone(),
+        download_url: asset
+            .map(|item| item.browser_download_url.clone())
+            .unwrap_or_else(|| release.html_url.clone()),
+        asset_name: asset.map(|item| item.name.clone()),
         published_at: release.published_at.clone(),
     }
 }
@@ -79,7 +131,7 @@ pub fn check_for_update(current: &str, repo: &str) -> Result<UpdateCheck, String
         .build();
     let body = agent
         .get(&url)
-        .set("User-Agent", "Janus/1.0.1")
+        .set("User-Agent", &format!("Janus/{current}"))
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|error| format!("检查更新失败，请检查网络后重试（{error}）。"))?
@@ -87,6 +139,115 @@ pub fn check_for_update(current: &str, repo: &str) -> Result<UpdateCheck, String
         .map_err(|error| format!("检查更新失败：{error}"))?;
     let release = parse_release_payload(&body)?;
     Ok(resolve_update(current, &release))
+}
+
+/// 从 GitHub Releases 下载安装包到 `data_dir/downloads/`，分块写入并推送进度。
+pub fn download_installer(
+    app: &tauri::AppHandle,
+    data_dir: &Path,
+    url: &str,
+    asset_name: &str,
+) -> Result<DownloadResult, String> {
+    if !url.starts_with("https://") {
+        return Err("下载地址无效，请重新检查更新。".to_string());
+    }
+    let file_name = if asset_name.trim().is_empty() {
+        "janus-setup.exe".to_string()
+    } else {
+        // 只保留文件名部分，防止路径穿越。
+        Path::new(asset_name)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "janus-setup.exe".to_string())
+    };
+    let downloads_dir = data_dir.join("downloads");
+    std::fs::create_dir_all(&downloads_dir)
+        .map_err(|error| format!("无法创建下载目录：{error}"))?;
+    let file_path = downloads_dir.join(&file_name);
+    let _ = std::fs::remove_file(&file_path);
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(300))
+        .timeout_write(Duration::from_secs(300))
+        .build();
+    let mut response = agent
+        .get(url)
+        .set("User-Agent", "Janus-Updater")
+        .call()
+        .map_err(|error| format!("下载失败，请检查网络后重试（{error}）。"))?;
+
+    let total: u64 = response
+        .header("Content-Length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+
+    let mut reader = response.into_reader();
+    let mut file = File::create(&file_path)
+        .map_err(|error| format!("无法创建安装包文件：{error}"))?;
+    let mut downloaded: u64 = 0;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("下载中断：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read])
+            .map_err(|error| format!("写入安装包失败：{error}"))?;
+        downloaded += read as u64;
+        if total > 0 {
+            let percent = (downloaded as f64 / total as f64 * 100.0).min(100.0);
+            let _ = app.emit(
+                "download-progress",
+                DownloadProgress {
+                    percent,
+                    downloaded,
+                    total,
+                    asset_name: file_name.clone(),
+                },
+            );
+        }
+    }
+    file.flush().map_err(|error| format!("写入安装包失败：{error}"))?;
+
+    if total > 0 && downloaded != total {
+        let _ = std::fs::remove_file(&file_path);
+        return Err("下载不完整，请重试。".to_string());
+    }
+
+    Ok(DownloadResult {
+        file_path: file_path.to_string_lossy().to_string(),
+        asset_name: file_name,
+        size_bytes: downloaded,
+    })
+}
+
+/// 启动已下载的安装包进行安装。Windows 下直接运行 NSIS 安装器，
+/// 短暂延迟后退出当前应用，避免安装器无法覆盖正在运行的程序。
+pub fn install_downloaded(app: &tauri::AppHandle, file_path: &str) -> Result<(), String> {
+    let path = Path::new(file_path);
+    if !path.is_file() {
+        return Err("安装包不存在或已被删除，请重新下载。".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new(path)
+            .spawn()
+            .map_err(|error| format!("无法启动安装程序：{error}"))?;
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            handle.exit(0);
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, path);
+        Err("当前平台暂不支持应用内安装，请手动运行安装包。".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -114,24 +275,89 @@ mod tests {
         let payload = r#"{
             "tag_name": "v0.2.0",
             "html_url": "https://github.com/xlcblues/janus/releases/tag/v0.2.0",
-            "published_at": "2026-11-20T00:00:00Z"
+            "published_at": "2026-11-20T00:00:00Z",
+            "assets": [
+                {
+                    "name": "Janus_0.2.0_x64-setup.exe",
+                    "browser_download_url": "https://github.com/xlcblues/janus/releases/download/v0.2.0/Janus_0.2.0_x64-setup.exe"
+                }
+            ]
         }"#;
         let release = parse_release_payload(payload).unwrap();
         assert_eq!(release.tag_name, "v0.2.0");
         assert_eq!(release.published_at.as_deref(), Some("2026-11-20T00:00:00Z"));
+        assert_eq!(release.assets.len(), 1);
+        assert_eq!(release.assets[0].name, "Janus_0.2.0_x64-setup.exe");
     }
 
     #[test]
-    fn resolve_update_flags_newer_release() {
+    fn parse_release_payload_without_assets_is_accepted() {
+        let payload = r#"{
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/xlcblues/janus/releases/tag/v0.2.0"
+        }"#;
+        let release = parse_release_payload(payload).unwrap();
+        assert!(release.assets.is_empty());
+    }
+
+    #[test]
+    fn installer_asset_prefers_x64_and_skips_non_installer() {
         let release = ReleaseInfo {
             tag_name: "v0.2.0".to_string(),
             html_url: "https://github.com/xlcblues/janus/releases/tag/v0.2.0".to_string(),
             published_at: None,
+            assets: vec![
+                ReleaseAsset {
+                    name: "Janus_0.2.0_arm64-setup.exe".to_string(),
+                    browser_download_url: "https://example.com/arm".to_string(),
+                },
+                ReleaseAsset {
+                    name: "Janus_0.2.0_x64-setup.exe".to_string(),
+                    browser_download_url: "https://example.com/x64".to_string(),
+                },
+                ReleaseAsset {
+                    name: "Janus_0.2.0_x64.msi".to_string(),
+                    browser_download_url: "https://example.com/msi".to_string(),
+                },
+            ],
+        };
+        let asset = installer_asset(&release).unwrap();
+        assert_eq!(asset.name, "Janus_0.2.0_x64-setup.exe");
+    }
+
+    #[test]
+    fn resolve_update_uses_installer_asset_url() {
+        let release = ReleaseInfo {
+            tag_name: "v0.2.0".to_string(),
+            html_url: "https://github.com/xlcblues/janus/releases/tag/v0.2.0".to_string(),
+            published_at: None,
+            assets: vec![ReleaseAsset {
+                name: "Janus_0.2.0_x64-setup.exe".to_string(),
+                browser_download_url: "https://github.com/xlcblues/janus/releases/download/v0.2.0/Janus_0.2.0_x64-setup.exe".to_string(),
+            }],
         };
         let result = resolve_update("0.1.0", &release);
         assert!(result.has_update);
         assert_eq!(result.latest, "0.2.0");
+        assert_eq!(
+            result.download_url,
+            "https://github.com/xlcblues/janus/releases/download/v0.2.0/Janus_0.2.0_x64-setup.exe"
+        );
+        assert_eq!(result.asset_name.as_deref(), Some("Janus_0.2.0_x64-setup.exe"));
+    }
+
+    #[test]
+    fn resolve_update_falls_back_to_release_page_without_assets() {
+        let release = ReleaseInfo {
+            tag_name: "v0.2.0".to_string(),
+            html_url: "https://github.com/xlcblues/janus/releases/tag/v0.2.0".to_string(),
+            published_at: None,
+            assets: vec![],
+        };
+        let result = resolve_update("0.1.0", &release);
+        assert!(result.has_update);
         assert_eq!(result.download_url, release.html_url);
+        assert!(result.asset_name.is_none());
     }
 
     #[test]
@@ -140,6 +366,7 @@ mod tests {
             tag_name: "v0.1.0".to_string(),
             html_url: "https://github.com/xlcblues/janus/releases/tag/v0.1.0".to_string(),
             published_at: None,
+            assets: vec![],
         };
         assert!(!resolve_update("0.1.0", &same).has_update);
 
@@ -147,6 +374,7 @@ mod tests {
             tag_name: "0.0.9".to_string(),
             html_url: "https://github.com/xlcblues/janus/releases/tag/0.0.9".to_string(),
             published_at: None,
+            assets: vec![],
         };
         assert!(!resolve_update("0.1.0", &older).has_update);
     }

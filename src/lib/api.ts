@@ -509,7 +509,21 @@ export interface UpdateCheck {
   latest: string;
   has_update: boolean;
   download_url: string;
+  asset_name: string | null;
   published_at: string | null;
+}
+
+export interface DownloadProgress {
+  percent: number;
+  downloaded: number;
+  total: number;
+  asset_name: string;
+}
+
+export interface DownloadResult {
+  file_path: string;
+  asset_name: string;
+  size_bytes: number;
 }
 
 export interface TodayProgress {
@@ -741,6 +755,10 @@ export const api = {
   getAppVersion: () => invokeCommand<string>("get_app_version"),
   getAppDataDir: () => invokeCommand<string>("get_app_data_dir"),
   checkForUpdate: () => invokeCommand<UpdateCheck>("check_for_update"),
+  downloadUpdate: (url: string, assetName: string) =>
+    invokeCommand<DownloadResult>("download_update", { url, assetName }),
+  installUpdate: (filePath: string) =>
+    invokeCommand<void>("install_update", { filePath }),
   getSyncSettings: () => invokeCommand<SyncSettings>("get_sync_settings"),
   saveSyncSettings: (settings: SyncSettings) =>
     invokeCommand<SyncSettings>("save_sync_settings", { settings }),

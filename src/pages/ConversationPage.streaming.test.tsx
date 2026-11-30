@@ -15,13 +15,15 @@ vi.mock("../lib/desktop", () => ({
   isTauriRuntime: true,
 }));
 
+const mockRecorderStart = vi.fn().mockResolvedValue(undefined);
+const mockRecorderStop = vi.fn().mockReturnValue(null);
 vi.mock("../lib/recorder", () => ({
   useRecorder: () => ({
     recording: false,
     result: null,
     error: null,
-    start: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn().mockReturnValue(null),
+    start: mockRecorderStart,
+    stop: mockRecorderStop,
     cancel: vi.fn(),
     clearError: vi.fn(),
   }),
@@ -29,7 +31,7 @@ vi.mock("../lib/recorder", () => ({
 
 vi.mock("../lib/api", () => ({
   PREVIEW_MESSAGE: "当前为浏览器预览模式",
-  emptyConversationSettings: { base_url: "", api_key: "", model: "", auto_read: true },
+  emptyConversationSettings: { base_url: "", api_key: "", model: "", auto_read: true, auto_stop: true },
   emptyConversationStats: {
     total_sessions: 0,
     total_turns: 0,
@@ -52,6 +54,8 @@ vi.mock("../lib/api", () => ({
     synthesizeSpeech: vi.fn(),
     analyzeConversationCorrection: vi.fn(),
     transcribeSpeech: vi.fn(),
+    transcribePartial: vi.fn(),
+    detectSpeechEndpoint: vi.fn(),
     testConversationConnection: vi.fn(),
     saveConversationSettings: vi.fn(),
   },
@@ -62,6 +66,7 @@ const settings: ConversationSettings = {
   api_key: "sk-test",
   model: "gpt-test",
   auto_read: false,
+  auto_stop: true,
 };
 
 const stats: ConversationStats = {
@@ -322,6 +327,51 @@ describe("ConversationPage streaming", () => {
       expect(screen.getAllByText("Hello there! Gate 12 is this way.").length).toBeGreaterThan(0);
     });
     expect(api.synthesizeSpeech).toHaveBeenCalledTimes(3);
+  });
+
+  it("auto-stops voice input after a trailing silence when enabled", async () => {
+    vi.mocked(api.getConversationSettings).mockResolvedValue({ ...settings, auto_stop: true });
+    vi.mocked(api.transcribeSpeech).mockResolvedValue({
+      text: "hello there",
+      confidence: 0.9,
+      low_confidence: false,
+    });
+    // 录音开始后，持续把最新实时 WAV 交给页面缓存
+    mockRecorderStart.mockImplementation(
+      (onSamples?: (wavBytes: Uint8Array, _durationMs: number) => void) => {
+        if (onSamples) {
+          onSamples(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00]), 100);
+        }
+        return Promise.resolve();
+      },
+    );
+    mockRecorderStop.mockReturnValue({
+      wavBytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+      wavBlob: new Blob(),
+      durationMs: 200,
+      sampleCount: 4,
+    });
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:mock-record"),
+      revokeObjectURL: vi.fn(),
+    });
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    // 录音控件只在会话开始后出现
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /语音输入/ }));
+    expect(mockRecorderStart).toHaveBeenCalledTimes(1);
+
+    // 端点检测回报：有语音 + 静音已超过 1.1s 阈值 → 应自动停止录音并转写
+    vi.mocked(api.detectSpeechEndpoint).mockResolvedValue({
+      has_speech: true,
+      trailing_silence_ms: 1300,
+    });
+
+    await waitFor(() => expect(mockRecorderStop).toHaveBeenCalled(), { timeout: 2500 });
+    await waitFor(() => expect(api.transcribeSpeech).toHaveBeenCalled());
+    const input = screen.getByPlaceholderText(/输入英文/) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toContain("hello there"));
   });
 
 });

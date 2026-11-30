@@ -21,7 +21,8 @@ export interface RecordingResult {
 }
 
 export interface RecorderHandle {
-  start: () => Promise<void>;
+  /** 开始录音；可传入 onSamples 回调，录音过程中持续收到最新 PCM16 WAV 字节（约每 250ms 一次）。 */
+  start: (onSamples?: (wavBytes: Uint8Array, durationMs: number) => void) => Promise<void>;
   stop: () => RecordingResult;
   cancel: () => void;
 }
@@ -135,6 +136,30 @@ export function createRecorder(deviceId?: string): RecorderHandle {
   let processor: ScriptProcessorNode | null = null;
   let chunks: Float32Array[] = [];
   let cleanedUp = false;
+  let onSamples: ((wavBytes: Uint8Array, durationMs: number) => void) | null = null;
+  let lastSamplesAt = 0;
+
+  /** 将当前已采集音频编码为 16kHz PCM16 WAV 并回调（约每 250ms 节流一次）。 */
+  const emitSamples = () => {
+    if (!onSamples) return;
+    const now = Date.now();
+    if (now - lastSamplesAt < 250) return;
+    lastSamplesAt = now;
+    const inputRate = context?.sampleRate ?? TARGET_RATE;
+    const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    if (totalLength === 0) return;
+    const input = new Float32Array(totalLength);
+    let cursor = 0;
+    for (const chunk of chunks) {
+      input.set(chunk, cursor);
+      cursor += chunk.length;
+    }
+    const pcm16 = downsample(input, inputRate);
+    onSamples(
+      encodePcm16Wav(pcm16, TARGET_RATE),
+      Math.round((pcm16.length / TARGET_RATE) * 1000),
+    );
+  };
 
   const cleanup = () => {
     if (cleanedUp) return;
@@ -158,10 +183,12 @@ export function createRecorder(deviceId?: string): RecorderHandle {
   };
 
   return {
-    async start() {
+    async start(onSamplesCallback?: (wavBytes: Uint8Array, durationMs: number) => void) {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("当前环境不支持麦克风录音（缺少媒体设备 API）。");
       }
+      onSamples = onSamplesCallback ?? null;
+      lastSamplesAt = 0;
       const constraints: MediaTrackConstraints = {
         channelCount: 1,
         echoCancellation: true,
@@ -182,6 +209,7 @@ export function createRecorder(deviceId?: string): RecorderHandle {
         const copy = new Float32Array(data.length);
         copy.set(data);
         chunks.push(copy);
+        emitSamples();
       };
       nextSource.connect(nextProcessor);
       nextProcessor.connect(nextContext.destination);
@@ -229,24 +257,27 @@ export function useRecorder(deviceId?: string) {
   const deviceIdRef = useRef<string | undefined>(deviceId);
   deviceIdRef.current = deviceId;
 
-  const start = useCallback(async () => {
-    setError(null);
-    try {
-      const handle = createRecorder(deviceIdRef.current);
-      await handle.start();
-      handleRef.current = handle;
-      setResult(null);
-      setRecording(true);
-    } catch (reason) {
-      const message =
-        reason instanceof Error && reason.message
-          ? reason.message
-          : "无法访问麦克风，请检查系统录音权限后重试。";
-      setError(message);
-      setRecording(false);
-      throw new Error(message);
-    }
-  }, []);
+  const start = useCallback(
+    async (onSamples?: (wavBytes: Uint8Array, durationMs: number) => void) => {
+      setError(null);
+      try {
+        const handle = createRecorder(deviceIdRef.current);
+        await handle.start(onSamples);
+        handleRef.current = handle;
+        setResult(null);
+        setRecording(true);
+      } catch (reason) {
+        const message =
+          reason instanceof Error && reason.message
+            ? reason.message
+            : "无法访问麦克风，请检查系统录音权限后重试。";
+        setError(message);
+        setRecording(false);
+        throw new Error(message);
+      }
+    },
+    [],
+  );
 
   const stop = useCallback(() => {
     const handle = handleRef.current;

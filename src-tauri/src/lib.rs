@@ -916,6 +916,50 @@ async fn transcribe_speech(
     })
 }
 
+#[derive(serde::Serialize)]
+struct SpeechActivityReport {
+    has_speech: bool,
+    trailing_silence_ms: i64,
+}
+
+/// M24 incremental transcription: same offline Whisper pass as
+/// `transcribe_speech`, but tolerant of empty / very short audio so the
+/// conversation page can poll partial text while the user is still talking.
+#[tauri::command]
+async fn transcribe_partial(
+    state: tauri::State<'_, AppState>,
+    wav: Vec<u8>,
+) -> Result<Transcript, String> {
+    let engine = state.inner().asr.clone().ok_or_else(|| {
+        "离线语音模型未安装：请运行 scripts/download-whisper-model.ps1 下载后重启应用。".to_string()
+    })?;
+    let transcription =
+        match tauri::async_runtime::spawn_blocking(move || engine.transcribe_partial(&wav)).await {
+            Ok(Ok(transcription)) => transcription,
+            Ok(Err(message)) => return Err(message),
+            Err(error) => return Err(format!("语音识别任务执行失败：{error}")),
+        };
+    Ok(Transcript {
+        text: transcription.text,
+        confidence: transcription.confidence as f64,
+        low_confidence: transcription.low_confidence,
+    })
+}
+
+/// M24 endpoint detection: energy-based VAD over the trailing audio. The
+/// conversation page polls this while recording and auto-stops when speech
+/// was heard and the trailing silence is long enough.
+#[tauri::command]
+async fn detect_speech_endpoint(wav: Vec<u8>) -> Result<SpeechActivityReport, String> {
+    let samples = asr::parse_pcm16_mono_wav(&wav)
+        .map_err(|message| format!("语音端点检测失败：{message}"))?;
+    let activity = asr::detect_speech_activity(&samples, 30, -35.0);
+    Ok(SpeechActivityReport {
+        has_speech: activity.has_speech,
+        trailing_silence_ms: activity.trailing_silence_ms,
+    })
+}
+
 
 /* ============================================================
  * M6 · 数据、复习与计划 IPC
@@ -1128,6 +1172,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             synthesize_speech,
             analyze_conversation_correction,
             transcribe_speech,
+            transcribe_partial,
+            detect_speech_endpoint,
             get_today_progress,
             get_weekly_stats,
             get_mastery_progress,

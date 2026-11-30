@@ -2843,6 +2843,8 @@ pub struct ConversationSettings {
     pub api_key: String,
     pub model: String,
     pub auto_read: bool,
+    /// M24: auto-stop recording after a speech pause (endpoint detection).
+    pub auto_stop: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2931,6 +2933,7 @@ pub fn get_conversation_settings(conn: &Connection) -> Result<ConversationSettin
         api_key: String::new(),
         model: DEFAULT_MODEL.to_string(),
         auto_read: true,
+        auto_stop: true,
     };
     for (key, value) in rows {
         match key.as_str() {
@@ -2938,6 +2941,7 @@ pub fn get_conversation_settings(conn: &Connection) -> Result<ConversationSettin
             "api_key" => settings.api_key = value,
             "model" => settings.model = value,
             "auto_read" => settings.auto_read = value == "1",
+            "auto_stop" => settings.auto_stop = value == "1",
             _ => {}
         }
     }
@@ -2954,6 +2958,7 @@ pub fn save_conversation_settings(
         ("api_key", settings.api_key.trim()),
         ("model", settings.model.trim()),
         ("auto_read", if settings.auto_read { "1" } else { "0" }),
+        ("auto_stop", if settings.auto_stop { "1" } else { "0" }),
     ] {
         tx.execute(
             "INSERT INTO conversation_settings (key, value) VALUES (?1, ?2)
@@ -3867,6 +3872,7 @@ mod tests {
             api_key: "sk-test".to_string(),
             model: "deepseek-chat".to_string(),
             auto_read: false,
+            auto_stop: false,
         };
         save_conversation_settings(&mut conn, &settings).unwrap();
         let loaded = get_conversation_settings(&conn).unwrap();
@@ -3874,6 +3880,7 @@ mod tests {
         assert_eq!(loaded.api_key, settings.api_key);
         assert_eq!(loaded.model, settings.model);
         assert!(!loaded.auto_read);
+        assert!(!loaded.auto_stop);
     }
 
     #[test]
@@ -3884,6 +3891,7 @@ mod tests {
         assert!(settings.api_key.is_empty());
         assert!(!settings.model.is_empty());
         assert!(settings.auto_read);
+        assert!(settings.auto_stop);
     }
 
     #[test]

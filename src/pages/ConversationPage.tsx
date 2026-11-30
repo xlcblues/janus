@@ -79,6 +79,11 @@ function takeSentences(buffer: string): { sentences: string[]; rest: string } {
   return { sentences, rest };
 }
 
+/** 自动停止录音：检测到语音后连续静音达到该时长（毫秒）即自动停止。 */
+const AUTO_STOP_SILENCE_MS = 1100;
+/** 自动停止检测的轮询间隔（毫秒）。 */
+const AUTO_STOP_POLL_MS = 500;
+
 export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps) {
   const [scenes, setScenes] = useState<ConversationScene[]>([]);
   const [sessions, setSessions] = useState<ConversationSessionSummary[]>([]);
@@ -110,6 +115,10 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   }, []);
   const recorder = useRecorder(micDeviceId);
   const [transcribing, setTranscribing] = useState(false);
+  // 自动停止录音：最新实时 WAV 字节 + 轮询定时器 + 停止中标记
+  const latestWavRef = useRef<Uint8Array | null>(null);
+  const endpointPollRef = useRef<number | null>(null);
+  const stoppingRef = useRef(false);
   const playbackRef = useRef<HTMLAudioElement | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
   const speechRef = useRef<HTMLAudioElement | null>(null);
@@ -183,9 +192,12 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     };
   }, [speechUrl]);
 
-  // 卸载时释放麦克风
+  // 卸载时停止自动停止轮询并释放麦克风
   useEffect(() => {
-    return () => recorder.cancel();
+    return () => {
+      stopEndpointPoll();
+      recorder.cancel();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -345,22 +357,66 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     }
   };
 
+  /** 停止自动停止轮询。 */
+  const stopEndpointPoll = () => {
+    if (endpointPollRef.current !== null) {
+      window.clearInterval(endpointPollRef.current);
+      endpointPollRef.current = null;
+    }
+  };
+
+  /** 轮询一次：用最新实时音频做静音端点检测，连续静音达标则自动停止录音。 */
+  const pollEndpoint = async () => {
+    if (stoppingRef.current) return;
+    const wav = latestWavRef.current;
+    if (!wav) return;
+    try {
+      const report = await api.detectSpeechEndpoint(Array.from(wav));
+      if (report.has_speech && report.trailing_silence_ms >= AUTO_STOP_SILENCE_MS) {
+        void handleStopRecording();
+      }
+    } catch {
+      // 瞬时失败（如后端繁忙）时忽略，等待下一轮重试
+    }
+  };
+
+  /** 开启自动停止轮询。 */
+  const startEndpointPoll = () => {
+    stopEndpointPoll();
+    endpointPollRef.current = window.setInterval(() => {
+      void pollEndpoint();
+    }, AUTO_STOP_POLL_MS);
+  };
+
   const handleStartRecording = async () => {
     setNotice(null);
     // 语音打断：开始说话时停止 AI 自动朗读，并抑制本次回复剩余内容的朗读
     suppressTtsRef.current = true;
     stopTts();
+    latestWavRef.current = null;
+    stoppingRef.current = false;
     try {
-      await recorder.start();
+      await recorder.start((wavBytes) => {
+        latestWavRef.current = wavBytes;
+      });
+      if (settings.auto_stop) {
+        startEndpointPoll();
+      }
     } catch (error) {
       setNotice(toUserMessage(error));
     }
   };
 
   const handleStopRecording = async () => {
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    stopEndpointPoll();
     stopTts();
     const result = recorder.stop();
-    if (!result) return;
+    if (!result) {
+      stoppingRef.current = false;
+      return;
+    }
     if (playbackUrl) URL.revokeObjectURL(playbackUrl);
     setPlaybackUrl(URL.createObjectURL(result.wavBlob));
     setTranscribing(true);
@@ -375,6 +431,7 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
       setNotice(toUserMessage(error));
     } finally {
       setTranscribing(false);
+      stoppingRef.current = false;
     }
   };
 
@@ -630,6 +687,16 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
                 }
               />
               <span>自动朗读 AI 回复（说话时可打断）</span>
+            </label>
+            <label className="conversation-settings-checkbox">
+              <input
+                type="checkbox"
+                checked={draftSettings.auto_stop}
+                onChange={(event) =>
+                  setDraftSettings({ ...draftSettings, auto_stop: event.target.checked })
+                }
+              />
+              <span>说话停顿后自动停止录音</span>
             </label>
             <div className="conversation-settings-actions">
               <button

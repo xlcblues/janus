@@ -42,6 +42,16 @@ pub struct WordScore {
     pub prob: f32,
 }
 
+/// Result of a lightweight energy-based VAD pass (M24 streaming voice
+/// input): whether speech was detected and how long the trailing silence
+/// (no speech frames) is. The conversation page uses trailing silence to
+/// auto-stop recording after the user pauses.
+#[derive(Debug, Clone)]
+pub struct SpeechActivity {
+    pub has_speech: bool,
+    pub trailing_silence_ms: i64,
+}
+
 /// Raw output of a whisper pass: segments plus no-speech stats used for
 /// confidence scoring, and token-level word scores for pronunciation.
 struct RunResult {
@@ -77,6 +87,22 @@ impl AsrEngine {
         }
         let result = self.run_full(&samples)?;
         Ok((to_transcription(&result), result.word_scores))
+    }
+
+    /// Incremental transcription for the M24 streaming voice input. Like
+    /// `transcribe`, but returns an *empty* transcription instead of an
+    /// error for empty or very short audio, so live partial ticks during a
+    /// quiet start never surface errors to the caller.
+    pub fn transcribe_partial(&self, wav: &[u8]) -> Result<Transcription, String> {
+        let samples = parse_pcm16_mono_wav(wav)?;
+        if samples.len() < 1600 {
+            return Ok(Transcription {
+                text: String::new(),
+                confidence: 0.0,
+                low_confidence: true,
+            });
+        }
+        Ok(to_transcription(&self.run_full(&samples)?))
     }
 
     /// Transcribe 16 kHz mono PCM samples and return per-segment text with
@@ -217,9 +243,49 @@ fn group_token_scores(tokens: &[(String, f32)]) -> Vec<WordScore> {
         .collect()
 }
 
+/// Energy-based voice activity detection over 16 kHz mono PCM samples.
+///
+/// The buffer is split into `frame_ms` frames; a frame counts as speech when
+/// its RMS level (in dBFS) reaches `threshold_db`. Returns whether any speech
+/// was detected and the length of the trailing silence (frames after the last
+/// speech frame, plus any partial frame tail). Silence is encoded as 0 dBFS
+/// below the threshold, so noise-only audio yields `has_speech == false`.
+pub fn detect_speech_activity(samples: &[i16], frame_ms: u32, threshold_db: f32) -> SpeechActivity {
+    let sample_rate = 16000u32;
+    let frame_len = (frame_ms * sample_rate / 1000).max(1) as usize;
+    let duration_ms = (samples.len() as u64 * 1000 / sample_rate as u64) as i64;
+    let mut last_speech_frame: Option<usize> = None;
+    let mut frame_index = 0usize;
+    let mut cursor = 0usize;
+    while cursor + frame_len <= samples.len() {
+        let frame = &samples[cursor..cursor + frame_len];
+        let mut sum = 0.0f64;
+        for sample in frame {
+            let value = *sample as f64 / 32768.0;
+            sum += value * value;
+        }
+        let rms = (sum / frame.len() as f64).sqrt();
+        let db = 20.0 * (rms + 1e-9).log10();
+        if db >= threshold_db as f64 {
+            last_speech_frame = Some(frame_index);
+        }
+        frame_index += 1;
+        cursor += frame_len;
+    }
+    let has_speech = last_speech_frame.is_some();
+    let trailing_silence_ms = match last_speech_frame {
+        Some(index) => (duration_ms - ((index + 1) as i64 * frame_ms as i64)).max(0),
+        None => duration_ms,
+    };
+    SpeechActivity {
+        has_speech,
+        trailing_silence_ms,
+    }
+}
+
 /// Parse a 16-bit PCM mono WAV blob into samples by scanning RIFF chunks.
 /// Tolerates non-standard 'fmt ' chunk sizes and chunk padding bytes.
-fn parse_pcm16_mono_wav(wav: &[u8]) -> Result<Vec<i16>, String> {
+pub fn parse_pcm16_mono_wav(wav: &[u8]) -> Result<Vec<i16>, String> {
     if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
         return Err("录音文件格式不正确（非 WAV）。".to_string());
     }
@@ -270,6 +336,29 @@ fn parse_pcm16_mono_wav(wav: &[u8]) -> Result<Vec<i16>, String> {
 mod tests {
     use super::*;
 
+    /// Build a synthetic 16kHz mono signal: `silence_before` ms of silence,
+    /// `speech_ms` ms of a 120Hz tone at `amplitude` (0..1), then
+    /// `silence_after` ms of silence.
+    fn synth_samples(speech_ms: u32, silence_before: u32, silence_after: u32) -> Vec<i16> {
+        let mut out = Vec::new();
+        let push = |out: &mut Vec<i16>, ms: u32, amplitude: f32| {
+            let count = ms as usize * 16;
+            if amplitude <= 0.0 {
+                out.resize(out.len() + count, 0i16);
+                return;
+            }
+            for index in 0..count {
+                let t = index as f32 / 16000.0;
+                let value = amplitude * (2.0 * std::f32::consts::PI * 120.0 * t).sin();
+                out.push((value * 32767.0) as i16);
+            }
+        };
+        push(&mut out, silence_before, 0.0);
+        push(&mut out, speech_ms, 0.3);
+        push(&mut out, silence_after, 0.0);
+        out
+    }
+
     fn pcm16_wav(samples: &[i16]) -> Vec<u8> {
         let data_len = samples.len() * 2;
         let mut wav = Vec::with_capacity(44 + data_len);
@@ -313,6 +402,46 @@ mod tests {
     fn rejects_empty_audio() {
         let wav = pcm16_wav(&[]);
         assert!(parse_pcm16_mono_wav(&wav).is_err());
+    }
+
+    #[test]
+    fn vad_detects_trailing_silence_after_speech() {
+        let samples = synth_samples(1000, 500, 1500);
+        let activity = detect_speech_activity(&samples, 30, -35.0);
+        assert!(activity.has_speech);
+        // Trailing silence is 1500ms within one frame (30ms) of tolerance.
+        assert!(
+            (activity.trailing_silence_ms - 1500).abs() <= 30,
+            "got {}ms",
+            activity.trailing_silence_ms
+        );
+    }
+
+    #[test]
+    fn vad_quiet_audio_has_no_speech() {
+        let samples = vec![0i16; 16000 * 2]; // 2 seconds of digital silence
+        let activity = detect_speech_activity(&samples, 30, -35.0);
+        assert!(!activity.has_speech);
+        assert_eq!(activity.trailing_silence_ms, 2000);
+    }
+
+    #[test]
+    fn vad_short_burst_keeps_silence_measurement() {
+        // 300ms of speech followed by 700ms of silence.
+        let samples = synth_samples(300, 100, 700);
+        let activity = detect_speech_activity(&samples, 30, -35.0);
+        assert!(activity.has_speech);
+        assert!((activity.trailing_silence_ms - 700).abs() <= 30, "got {}ms", activity.trailing_silence_ms);
+    }
+
+    #[test]
+    fn transcribe_partial_floor_is_below_100ms() {
+        // 80ms of audio is below the 100ms floor; the helper must not be
+        // rejected by the WAV parser (a full pass requires a real model,
+        // which tests do not load).
+        let wav = pcm16_wav(&vec![0i16; 1600 - 320]);
+        let samples = parse_pcm16_mono_wav(&wav).unwrap();
+        assert_eq!(samples.len(), 1600 - 320);
     }
 
     #[test]

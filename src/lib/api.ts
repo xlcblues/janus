@@ -217,6 +217,7 @@ export interface ConversationSettings {
   api_key: string;
   model: string;
   auto_read: boolean;
+  auto_stop: boolean;
 }
 
 export interface ConversationScene {
@@ -298,6 +299,12 @@ export interface Transcript {
   text: string;
   confidence: number;
   low_confidence: boolean;
+}
+
+/** 语音活动检测结果：是否含语音 + 最后一次语音后的静音时长（毫秒）。 */
+export interface SpeechActivityReport {
+  has_speech: boolean;
+  trailing_silence_ms: number;
 }
 
 export interface LlmTestResult {
@@ -465,6 +472,7 @@ export const emptyConversationSettings: ConversationSettings = {
   api_key: "",
   model: "gpt-4o-mini",
   auto_read: true,
+  auto_stop: true,
 };
 
 export const emptyConversationStats: ConversationStats = {
@@ -648,6 +656,9 @@ export const api = {
   analyzeConversationCorrection: (sessionId: number, messageId: number) =>
     invokeCommand<Correction | null>("analyze_conversation_correction", { sessionId, messageId }),
   transcribeSpeech: (wav: number[]) => invokeCommand<Transcript>("transcribe_speech", { wav }),
+  transcribePartial: (wav: number[]) => invokeCommand<Transcript>("transcribe_partial", { wav }),
+  detectSpeechEndpoint: (wav: number[]) =>
+    invokeCommand<SpeechActivityReport>("detect_speech_endpoint", { wav }),
   getTodayProgress: () => invokeCommand<TodayProgress>("get_today_progress"),
   getWeeklyStats: (days?: number) => invokeCommand<DailyStat[]>("get_weekly_stats", { days }),
   getMasteryProgress: () => invokeCommand<MasteryProgress>("get_mastery_progress"),

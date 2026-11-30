@@ -6,6 +6,15 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M29：打包发布 v1.0.0。**
+
+M29 新增并验收：
+
+- 版本号统一：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` / `Cargo.lock` 全部由 0.1.0 统一为 1.0.0，`update.rs` 更新检查请求 User-Agent 同步更新为 `Janus/1.0.0`；
+- NSIS 安装器：`pnpm tauri build` 产出 `Janus_1.0.0_x64-setup.exe`（当前用户安装、简体中文、隐藏语言选择器，约 6.5 MiB）；
+- 回归：Rust 132 项 + 前端 44 项全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build`、`pnpm tauri build` 通过；
+- 发布：GitHub Releases v1.0.0 已发布，附带 NSIS 安装包。
+
 **M28：学习数据云同步接口。**
 
 M28 新增并验收：
@@ -364,13 +373,13 @@ Janus/
 - 听力：内置 Windows 离线 TTS 生成的种子语料，并支持导入真实音频（MP3/M4A/WAV/FLAC/OGG，自动切句、逐句播放与听写）；
 - 不包含静态伪造评分或模拟 AI 数据；AI 密钥只存本地数据库，不进前端构建；
 - 版本与更新：更新检查基于 GitHub Releases（`xlcblues/janus`），需要联网；无新版、网络失败或平台不支持均有明确中文降级提示；
-- 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
+- 发布产物：v1.0.0 NSIS 安装程序已产出并发布到 GitHub Releases（当前用户安装、简体中文），尚未代码签名，商店/官网发布与代码签名留待后续里程碑；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
 - 学习数据云同步：支持 WebDAV / 自定义 REST 快照（GET/PUT `{base_url}/janus/snapshot.json`，Bearer Token），状态 LWW 行级合并 + 日志去重 + 冲突自动备份，令牌仅存本地数据库（M28）；
 
-## 下一步：M29（进行中）
+## 下一步：v1.0.0 已发布
 
-M28 学习数据云同步接口已完成；剩余：打包发布 v1.0.0（M29：版本号统一 1.0.0、NSIS 安装器与 GitHub Releases 发布检查清单）。
+M29 打包发布已完成：版本号统一 1.0.0，NSIS 安装器已产出，GitHub Releases v1.0.0 已发布。后续里程碑将聚焦多语言扩展（首个非英语 Language Pack）与发布后反馈。
 
 ## 设计边界
 
@@ -381,5 +390,5 @@ M28 学习数据云同步接口已完成；剩余：打包发布 v1.0.0（M29：
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 132 项 + 前端 44 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 132 项 + 前端 44 项），`pnpm tauri build` 已产出 v1.0.0 NSIS 安装包并发布 GitHub Releases。
 

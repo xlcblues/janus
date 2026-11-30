@@ -7,6 +7,10 @@
 //! M30: in-app download & install. The latest-release payload now includes
 //! `assets` so the frontend can download the Windows installer inside the app
 //! instead of jumping to the GitHub releases page.
+//!
+//! M33: fully automatic update. `install_downloaded` launches the NSIS
+//! installer with the silent flag (`/S`) so the new version installs without
+//! any user interaction after the frontend downloads it.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -224,8 +228,8 @@ pub fn download_installer(
     })
 }
 
-/// 启动已下载的安装包进行安装。Windows 下直接运行 NSIS 安装器，
-/// 短暂延迟后退出当前应用，避免安装器无法覆盖正在运行的程序。
+/// 启动已下载的安装包进行安装。Windows 下以静默模式（/S）直接运行 NSIS 安装器，
+/// 无需用户点击安装向导；短暂延迟后退出当前应用，避免安装器无法覆盖正在运行的程序。
 pub fn install_downloaded(app: &tauri::AppHandle, file_path: &str) -> Result<(), String> {
     let path = Path::new(file_path);
     if !path.is_file() {
@@ -233,7 +237,9 @@ pub fn install_downloaded(app: &tauri::AppHandle, file_path: &str) -> Result<(),
     }
     #[cfg(target_os = "windows")]
     {
+        // 全自动更新：静默安装（/S），不弹出安装向导，用户无需任何点击。
         std::process::Command::new(path)
+            .arg("/S")
             .spawn()
             .map_err(|error| format!("无法启动安装程序：{error}"))?;
         let handle = app.clone();

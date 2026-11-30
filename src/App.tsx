@@ -18,6 +18,7 @@ import type { NavId } from "./data/navigation";
 import { applyTheme, getInitialTheme, nextTheme } from "./lib/theme";
 import type { Theme } from "./lib/theme";
 import { desktopWindow, isTauriRuntime } from "./lib/desktop";
+import { useAutoUpdate } from "./lib/autoUpdate";
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
@@ -25,6 +26,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  useAutoUpdate(setToast);
   const contentRef = useRef<HTMLElement>(null);
 
   useEffect(() => {

@@ -520,7 +520,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             <span>release</span>
           </div>
           <div className="settings-panel-body">
-            <p className="settings-hint">查看当前版本与数据目录；有新版时可在应用内直接下载并安装 Windows 安装包。</p>
+            <p className="settings-hint">应用启动后会自动检查更新，发现新版自动下载并静默安装；也可在此手动检查、下载或安装 Windows 安装包。</p>
             <div className="settings-about-row">
               <span className="settings-about-label">应用版本</span>
               <span className="settings-about-value">{appVersion ?? "仅桌面应用可用"}</span>

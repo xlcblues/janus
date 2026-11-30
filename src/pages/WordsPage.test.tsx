@@ -167,4 +167,83 @@ describe("WordsPage", () => {
     expect(api.deleteLearningRecords).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
   });
+  it("answers each card exactly once without re-showing answered cards", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({ id: 1, word: "alpha" }),
+        makeCard({ id: 2, word: "beta" }),
+        makeCard({ id: 3, word: "gamma" }),
+      ]),
+    );
+    vi.mocked(api.answerWord).mockImplementation(async (id: number) =>
+      makeCard({ id, word: id === 1 ? "alpha" : id === 2 ? "beta" : "gamma", stage: "reviewing", interval_days: 2 }),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+
+    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("beta")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("gamma")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+
+    expect(await screen.findByText(/复习队列已清空/)).toBeInTheDocument();
+    expect(screen.queryByText("alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("beta")).not.toBeInTheDocument();
+    expect(screen.queryByText("gamma")).not.toBeInTheDocument();
+    expect(api.answerWord).toHaveBeenCalledTimes(3);
+    expect(api.answerWord).toHaveBeenCalledWith(1, 3, expect.any(Number));
+    expect(api.answerWord).toHaveBeenCalledWith(2, 3, expect.any(Number));
+    expect(api.answerWord).toHaveBeenCalledWith(3, 3, expect.any(Number));
+  });
+
+  it("progress bar advances monotonically and completes at 100%", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({ id: 1, word: "alpha" }),
+        makeCard({ id: 2, word: "beta" }),
+        makeCard({ id: 3, word: "gamma" }),
+      ]),
+    );
+    vi.mocked(api.answerWord).mockImplementation(async (id: number) =>
+      makeCard({ id, word: id === 1 ? "alpha" : id === 2 ? "beta" : "gamma", stage: "reviewing", interval_days: 2 }),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+
+    expect(await screen.findByText("1 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("2 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("3 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText(/复习队列已清空/)).toBeInTheDocument();
+  });
+
+  it("requeues a relapsed card a few cards later without advancing progress", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({ id: 1, word: "alpha" }),
+        makeCard({ id: 2, word: "beta" }),
+        makeCard({ id: 3, word: "gamma" }),
+        makeCard({ id: 4, word: "delta" }),
+      ]),
+    );
+    vi.mocked(api.answerWord).mockImplementation(async (id: number) =>
+      makeCard({ id, word: id === 1 ? "alpha" : id === 2 ? "beta" : id === 3 ? "gamma" : "delta", stage: "learning", interval_days: 0 }),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /重来/ }));
+    expect(await screen.findByText("beta")).toBeInTheDocument();
+    expect(screen.getByText("1 / 4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("gamma")).toBeInTheDocument();
+    expect(screen.getByText("2 / 4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("delta")).toBeInTheDocument();
+    expect(screen.getByText("3 / 4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    expect(screen.getByText("4 / 4")).toBeInTheDocument();
+  });
 });

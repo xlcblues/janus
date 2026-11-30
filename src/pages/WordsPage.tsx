@@ -57,7 +57,7 @@ export function WordsPage({ onNotify }: WordsPageProps) {
   const [wordbooks, setWordbooks] = useState<Wordbook[]>([]);
   const [learningConfig, setLearningConfig] = useState<LearningConfig | null>(null);
   const [queue, setQueue] = useState<WordCard[]>([]);
-  const [cursor, setCursor] = useState(0);
+  const [done, setDone] = useState(0); // 本次会话已完成（非重学）的卡片数
   const [flipped, setFlipped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -66,18 +66,19 @@ export function WordsPage({ onNotify }: WordsPageProps) {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextOverview, nextQueue, nextBooks, nextConfig] = await Promise.all([
+      const [nextOverview, nextBooks, nextConfig] = await Promise.all([
         api.getOverview(),
-        api.getDailyQueue(10),
         api.getWordbooks(),
         api.getLearningConfig(),
       ]);
       setOverview(nextOverview);
-      setDailyQueue(nextQueue);
-      setQueue(nextQueue.cards);
       setWordbooks(nextBooks);
       setLearningConfig(nextConfig);
-      setCursor(0);
+      // 每日队列按「每日学习总量」一次性加载本日计划，避免每次只出固定 10 个。
+      const nextQueue = await api.getDailyQueue(nextConfig.daily_total);
+      setDailyQueue(nextQueue);
+      setQueue(nextQueue.cards);
+      setDone(0);
       setFlipped(false);
       setNotice(null);
     } catch (error) {
@@ -91,7 +92,7 @@ export function WordsPage({ onNotify }: WordsPageProps) {
     void refresh();
   }, [refresh]);
 
-  const current = queue[cursor] ?? null;
+  const current = queue[0] ?? null;
 
   const handleRating = async (rating: number) => {
     if (!current || busy) return;
@@ -114,22 +115,18 @@ export function WordsPage({ onNotify }: WordsPageProps) {
       // 认识（rating === 3）：不显示已记录提示，按钮下方的 preview 已给出复习预测。
       startedAt.current = Date.now();
       if (requeue) {
-        // 重来 / 模糊(隔几个)：把当前卡片插回「隔几个单词」的位置，当次立刻重学。
-        const pos = Math.min(cursor + 3, queue.length - 1);
+        // 重来 / 模糊(隔几个)：移出队首，插到「隔几个单词」的位置（队首之后第 3 张），当次稍后重学。
         setQueue((items) => {
           const rest = items.filter((item) => item.id !== current.id);
-          const insertAt = Math.min(pos, rest.length);
+          const insertAt = Math.min(3, rest.length);
           return [...rest.slice(0, insertAt), { ...updated }, ...rest.slice(insertAt)];
         });
-        // 插回后队列长度不变；若当前卡原本是最后一张，光标回退到前一张，避免它立刻再次出现。
-        setCursor((index) => Math.min(index, Math.max(0, queue.length - 2)));
-        setFlipped(false);
-      } else if (cursor + 1 < queue.length) {
-        setCursor((index) => index + 1);
+        // 已完成数不变：该卡稍后还会再次出现。
         setFlipped(false);
       } else {
+        // 认识 / 模糊(短间隔) / 熟悉：立即移出队列，队首指向下一张；队列清空时显示完成状态。
         setQueue((items) => items.filter((item) => item.id !== current.id));
-        setCursor((index) => Math.max(0, index - 1));
+        setDone((value) => value + 1);
         setFlipped(false);
       }
       try {
@@ -174,7 +171,6 @@ export function WordsPage({ onNotify }: WordsPageProps) {
       await api.deleteLearningRecords(current.id);
       onNotify(`已删除「${word}」的学习记录，该词已重置为新词。`);
       setQueue((items) => items.filter((item) => item.id !== current.id));
-      setCursor((index) => Math.max(0, index - 1));
       setFlipped(false);
       try {
         setOverview(await api.getOverview());
@@ -187,6 +183,9 @@ export function WordsPage({ onNotify }: WordsPageProps) {
       setBusy(false);
     }
   };
+
+  const progress = { total: done + queue.length, current: Math.min(done + 1, done + queue.length) };
+  const progressPercent = progress.total > 0 ? (progress.current / progress.total) * 100 : 0;
 
   return (
     <div className="learning-page">
@@ -242,8 +241,8 @@ export function WordsPage({ onNotify }: WordsPageProps) {
       ) : current ? (
         <>
           <section className="learning-progress" aria-label="复习进度">
-            <i style={{ width: `${((cursor + 1) / queue.length) * 100}%` }} />
-            <span>{cursor + 1} / {queue.length}</span>
+            <i style={{ width: `${progressPercent}%` }} />
+            <span>{progress.current} / {progress.total}</span>
           </section>
 
           <section className="word-stage" aria-label="单词卡片">

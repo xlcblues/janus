@@ -6,6 +6,15 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M25：流式 TTS（分块增量合成）。**
+
+M25 新增并验收：
+
+- 并行预合成：对话页 AI 回复朗读队列引入「预取」机制——播放当前句子的同时，最多并行合成队列中接下来 2 个句子的音频（`TTS_PREFETCH_DEPTH`），句间无需再等待整段合成，显著降低连续句子的播报间隔；
+- 片段级缓存：每个朗读片段带唯一 id，合成结果以 Promise 缓存于 `ttsFetchRef`，预取与正式播放复用同一请求，避免重复合成；打断（token 变化）或队列播完时整体清空；
+- 挂载等待：自动朗读在会话视图首次渲染完成前入队时，等待音频元素挂载后再播放（修复问候语自动朗读偶发不播放的问题）；
+- 回归：前端 33 项测试（新增「播放第一句时第二句已并行合成」用例）+ Rust 107 项全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build` 通过。
+
 **M24：语音输入自动停止与流式识别。**
 
 M24 新增并验收：
@@ -327,9 +336,9 @@ Janus/
 - 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
 
-## 下一步：M24（已完成）
+## 下一步：M25（已完成）
 
-M24 语音输入自动停止与实时识别（VAD 端点检测 + 自动停止录音 + 部分转写接口）已完成；剩余：流式 TTS（分块增量合成）、完整流式 ASR（逐段增量转写与实时回显）、音素级发音评分（音素/韵律对齐）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
+M25 流式 TTS（分块增量合成：播放当前句子的同时并行预合成后续句子）已完成；剩余：完整流式 ASR（逐段增量转写与实时回显）、音素级发音评分（音素/韵律对齐）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
 
 ## 设计边界
 
@@ -340,5 +349,5 @@ M24 语音输入自动停止与实时识别（VAD 端点检测 + 自动停止录
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 103 项 + 前端 31 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 107 项 + 前端 33 项）。
 

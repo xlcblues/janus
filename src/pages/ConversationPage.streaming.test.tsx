@@ -329,6 +329,118 @@ describe("ConversationPage streaming", () => {
     expect(api.synthesizeSpeech).toHaveBeenCalledTimes(3);
   });
 
+  it("prefetches the next sentence's audio while the current one is playing (M25)", async () => {
+    vi.mocked(api.getConversationSettings).mockResolvedValue({ ...settings, auto_read: true });
+    const events: string[] = [];
+    vi.mocked(api.synthesizeSpeech).mockImplementation(async (text: string) => {
+      events.push(`synth:${text}`);
+      return [0x49, 0x44, 0x33, 0x03];
+    });
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:mock-tts"),
+      revokeObjectURL: vi.fn(),
+    });
+    // 手动控制每段播放的结束时机，确保“第二句合成发生在第一句播放期间”可被确定性断言
+    const releases: Array<() => void> = [];
+    let playing = false;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      playing = true;
+      events.push("play");
+      releases.push(() => {
+        playing = false;
+        events.push("ended");
+        this.dispatchEvent(new Event("ended"));
+      });
+      return Promise.resolve();
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {
+      playing = false;
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", {
+      configurable: true,
+      get: () => !playing,
+    });
+    const playCount = () => events.filter((event) => event === "play").length;
+    const endedCount = () => events.filter((event) => event === "ended").length;
+
+    let onDelta: ((delta: string) => void) | undefined;
+    let resolveStream: ((result: StreamedTurnResult) => void) | undefined;
+    vi.mocked(api.streamConversationMessage).mockImplementation(
+      (_sessionId: number, _content: string, callback: (delta: string) => void) => {
+        onDelta = callback;
+        return new Promise((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+    );
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+
+    // 问候语自动朗读：等待其合成并开始播放（play #1）
+    await waitFor(() => expect(events).toContain("synth:Hello! How can I help you today?"));
+    await waitFor(() => expect(playCount()).toBe(1));
+
+    const input = await screen.findByPlaceholderText(/输入英文/);
+    fireEvent.change(input, { target: { value: "Excuse me, where is gate 12?" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送/ }));
+
+    // 第一句流式到达并入队；结束问候语后第一句立即开始播放（play #2）
+    act(() => {
+      onDelta!("Hello there! ");
+    });
+    await waitFor(() => expect(events).toContain("synth:Hello there!"));
+    releases[0]();
+    await waitFor(() => expect(playCount()).toBe(2));
+    expect(endedCount()).toBe(1);
+
+    // 第一句仍在播放时第二句到达：应立即并行合成（预取），而不是等第一句播完再合成
+    act(() => {
+      onDelta!("Gate 12 is this way.");
+    });
+    await waitFor(() => expect(events).toContain("synth:Gate 12 is this way."));
+    expect(playCount()).toBe(2);
+    expect(endedCount()).toBe(1);
+
+    // 释放第一句 → 第二句立刻播放（无需再等待合成）；再释放第二句 → 全部播完
+    releases[1]();
+    await waitFor(() => expect(playCount()).toBe(3));
+    expect(endedCount()).toBe(2);
+    releases[2]();
+    await waitFor(() => expect(endedCount()).toBe(3));
+    expect(api.synthesizeSpeech).toHaveBeenCalledTimes(3);
+
+    const userMessage: ConversationMessage = {
+      id: 2,
+      session_id: 7,
+      role: "user",
+      content: "Excuse me, where is gate 12?",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    const assistantMessage: ConversationMessage = {
+      id: 3,
+      session_id: 7,
+      role: "assistant",
+      content: "Hello there! Gate 12 is this way.",
+      correction: null,
+      latency_ms: 0,
+      created_at: 1700000001,
+    };
+    act(() => {
+      resolveStream!({
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        turn_count: 1,
+        interrupted: false,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText("Hello there! Gate 12 is this way.").length).toBeGreaterThan(0);
+    });
+  });
+
   it("auto-stops voice input after a trailing silence when enabled", async () => {
     vi.mocked(api.getConversationSettings).mockResolvedValue({ ...settings, auto_stop: true });
     vi.mocked(api.transcribeSpeech).mockResolvedValue({

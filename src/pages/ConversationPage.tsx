@@ -83,6 +83,8 @@ function takeSentences(buffer: string): { sentences: string[]; rest: string } {
 const AUTO_STOP_SILENCE_MS = 1100;
 /** 自动停止检测的轮询间隔（毫秒）。 */
 const AUTO_STOP_POLL_MS = 500;
+/** 流式 TTS 预取深度：当前片段播放的同时，最多并行合成队列中接下来几个片段（限制并发请求数）。 */
+const TTS_PREFETCH_DEPTH = 2;
 
 export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps) {
   const [scenes, setScenes] = useState<ConversationScene[]>([]);
@@ -124,12 +126,17 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const speechRef = useRef<HTMLAudioElement | null>(null);
   const [speechUrl, setSpeechUrl] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<number | null>(null);
-  // AI 回复朗读队列（自动朗读与手动朗读共用）
-  const ttsQueueRef = useRef<{ text: string; speakId: number }[]>([]);
+  // AI 回复朗读队列（自动朗读与手动朗读共用）；每个片段带唯一 id，用于并行预合成
+  const ttsQueueRef = useRef<{ id: number; text: string; speakId: number }[]>([]);
   const ttsActiveRef = useRef(false);
   const ttsTokenRef = useRef(0);
   const ttsWakeRef = useRef<(() => void) | null>(null);
   const ttsBufferRef = useRef("");
+  const ttsSeqRef = useRef(0);
+  // 片段合成缓存：id → Promise<结果>；当前片段播放时并行预取后续片段，打断后整体清空
+  const ttsFetchRef = useRef(
+    new Map<number, Promise<{ ok: true; bytes: number[] } | { ok: false; error: string }>>(),
+  );
   const suppressTtsRef = useRef(false);
 
   // 设置面板
@@ -469,6 +476,7 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const stopTts = () => {
     ttsTokenRef.current += 1;
     ttsQueueRef.current = [];
+    ttsFetchRef.current = new Map();
     const audio = speechRef.current;
     if (audio) {
       audio.pause();
@@ -479,27 +487,67 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     if (wake) wake();
   };
 
-  const playChunk = async (text: string, speakId: number, token: number): Promise<boolean> => {
+  /** 取得片段音频字节：命中预取缓存则复用同一 Promise，避免同一片段重复合成。 */
+  const fetchChunkBytes = (
+    chunk: { id: number; text: string },
+  ): Promise<{ ok: true; bytes: number[] } | { ok: false; error: string }> => {
+    const cached = ttsFetchRef.current.get(chunk.id);
+    if (cached) return cached;
+    const promise = api
+      .synthesizeSpeech(chunk.text)
+      .then((bytes) =>
+        bytes && bytes.length
+          ? { ok: true as const, bytes }
+          : { ok: false as const, error: "语音朗读暂不可用：AI 语音服务未返回音频数据。" },
+      )
+      .catch((error) => ({ ok: false as const, error: toUserMessage(error) }));
+    ttsFetchRef.current.set(chunk.id, promise);
+    return promise;
+  };
+
+  /** 预取队列中接下来的片段：当前片段播放的同时并行合成后续片段，降低句间等待。 */
+  const prefetchUpcoming = () => {
+    const queue = ttsQueueRef.current;
+    const depth = Math.min(TTS_PREFETCH_DEPTH, queue.length);
+    for (let i = 0; i < depth; i += 1) {
+      if (!ttsFetchRef.current.has(queue[i].id)) {
+        void fetchChunkBytes(queue[i]);
+      }
+    }
+  };
+
+  /** 等待朗读音频元素挂载：自动朗读可能在会话视图首次渲染完成前入队。 */
+  const waitForSpeechAudio = async (token: number): Promise<HTMLAudioElement | null> => {
+    const deadline = Date.now() + 2000;
+    while (token === ttsTokenRef.current) {
+      const audio = speechRef.current;
+      if (audio) return audio;
+      if (Date.now() >= deadline) return null;
+      await new Promise<void>((resolve) => setTimeout(resolve, 16));
+    }
+    return null;
+  };
+
+  const playChunk = async (
+    chunk: { id: number; text: string; speakId: number },
+    token: number,
+  ): Promise<boolean> => {
     if (token !== ttsTokenRef.current) return false;
-    let bytes: number[];
-    try {
-      bytes = await api.synthesizeSpeech(text);
-    } catch (error) {
-      setNotice(toUserMessage(error));
+    const result = await fetchChunkBytes(chunk);
+    ttsFetchRef.current.delete(chunk.id);
+    if (token !== ttsTokenRef.current) return false;
+    if (!result.ok) {
+      setNotice(result.error);
       return false;
     }
-    if (token !== ttsTokenRef.current) return false;
-    if (!bytes || !bytes.length) {
-      setNotice("语音朗读暂不可用：AI 语音服务未返回音频数据。");
-      return false;
-    }
-    const audio = speechRef.current;
+    const audio = await waitForSpeechAudio(token);
     if (!audio) return false;
-    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
+    const url = URL.createObjectURL(new Blob([new Uint8Array(result.bytes)], { type: "audio/mpeg" }));
     setSpeechUrl(url);
-    setSpeakingId(speakId);
+    setSpeakingId(chunk.speakId);
     audio.src = url;
     void audio.play().catch(() => stopTts());
+    prefetchUpcoming();
     await waitForEnded(audio, token);
     return true;
   };
@@ -512,11 +560,12 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     try {
       while (ttsQueueRef.current.length > 0 && token === ttsTokenRef.current) {
         const chunk = ttsQueueRef.current.shift()!;
-        const ok = await playChunk(chunk.text, chunk.speakId, token);
+        const ok = await playChunk(chunk, token);
         if (!ok) break;
       }
     } finally {
       ttsActiveRef.current = false;
+      ttsFetchRef.current = new Map();
       if (token === ttsTokenRef.current) setSpeakingId(null);
     }
   };
@@ -524,7 +573,9 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const enqueueTts = (text: string, speakId: number) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    ttsQueueRef.current.push({ text: trimmed, speakId });
+    ttsSeqRef.current += 1;
+    ttsQueueRef.current.push({ id: ttsSeqRef.current, text: trimmed, speakId });
+    prefetchUpcoming();
     void flushTts();
   };
 

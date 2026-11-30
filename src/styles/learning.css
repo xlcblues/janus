@@ -2002,6 +2002,33 @@
   font-weight: 500;
 }
 
+/* ---- 实时语音识别回显（M26 流式 ASR） ---- */
+
+.conversation-live-echo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--fill-soft);
+  color: var(--text-2);
+  font: 400 12px/18px var(--font-reading);
+  min-height: 18px;
+}
+
+.conversation-live-echo > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.conversation-live-echo b {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- 输入区 ---- */
 
 .conversation-composer {

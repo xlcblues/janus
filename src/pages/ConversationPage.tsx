@@ -26,6 +26,7 @@ import type {
 import { emptyConversationSettings, emptyConversationStats, PREVIEW_MESSAGE } from "../lib/api";
 import { isTauriRuntime } from "../lib/desktop";
 import { useRecorder } from "../lib/recorder";
+import { mergePartialTranscript } from "../lib/asrMerge";
 import type { NavId } from "../data/navigation";
 
 interface ConversationPageProps {
@@ -81,6 +82,8 @@ function takeSentences(buffer: string): { sentences: string[]; rest: string } {
 
 /** 自动停止录音：检测到语音后连续静音达到该时长（毫秒）即自动停止。 */
 const AUTO_STOP_SILENCE_MS = 1100;
+/** 流式 ASR 实时回显的轮询间隔（毫秒）：每轮把最新整段音频送后端做一次部分转写。 */
+const PARTIAL_TRANSCRIBE_POLL_MS = 800;
 /** 自动停止检测的轮询间隔（毫秒）。 */
 const AUTO_STOP_POLL_MS = 500;
 /** 流式 TTS 预取深度：当前片段播放的同时，最多并行合成队列中接下来几个片段（限制并发请求数）。 */
@@ -121,6 +124,11 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   const latestWavRef = useRef<Uint8Array | null>(null);
   const endpointPollRef = useRef<number | null>(null);
   const stoppingRef = useRef(false);
+  // 流式 ASR 实时回显：录音过程中显示“正在识别”的增量文本（最长前缀重叠去重）
+  const [liveEcho, setLiveEcho] = useState<string | null>(null);
+  const liveEchoRef = useRef<string>("");
+  const partialPollRef = useRef<number | null>(null);
+  const partialInFlightRef = useRef(false);
   const playbackRef = useRef<HTMLAudioElement | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
   const speechRef = useRef<HTMLAudioElement | null>(null);
@@ -203,6 +211,7 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
   useEffect(() => {
     return () => {
       stopEndpointPoll();
+      stopPartialPoll();
       recorder.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -395,6 +404,45 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     }, AUTO_STOP_POLL_MS);
   };
 
+  /** 停止流式 ASR 实时回显轮询。 */
+  const stopPartialPoll = () => {
+    if (partialPollRef.current !== null) {
+      window.clearInterval(partialPollRef.current);
+      partialPollRef.current = null;
+    }
+  };
+
+  /** 轮询一次：把最新整段音频做一次部分转写，用最长前缀重叠去重后增量回显。 */
+  const pollPartial = async () => {
+    if (stoppingRef.current || partialInFlightRef.current) return;
+    const wav = latestWavRef.current;
+    if (!wav) return;
+    partialInFlightRef.current = true;
+    try {
+      const partial = await api.transcribePartial(Array.from(wav));
+      const text = partial.text.trim();
+      if (text) {
+        const merged = mergePartialTranscript(liveEchoRef.current, text);
+        if (merged !== liveEchoRef.current) {
+          liveEchoRef.current = merged;
+          setLiveEcho(merged);
+        }
+      }
+    } catch {
+      // 预览模式 / 后端繁忙时静默降级，不打断录音
+    } finally {
+      partialInFlightRef.current = false;
+    }
+  };
+
+  /** 开启流式 ASR 实时回显轮询。 */
+  const startPartialPoll = () => {
+    stopPartialPoll();
+    partialPollRef.current = window.setInterval(() => {
+      void pollPartial();
+    }, PARTIAL_TRANSCRIBE_POLL_MS);
+  };
+
   const handleStartRecording = async () => {
     setNotice(null);
     // 语音打断：开始说话时停止 AI 自动朗读，并抑制本次回复剩余内容的朗读
@@ -402,10 +450,13 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     stopTts();
     latestWavRef.current = null;
     stoppingRef.current = false;
+    liveEchoRef.current = "";
+    setLiveEcho(null);
     try {
       await recorder.start((wavBytes) => {
         latestWavRef.current = wavBytes;
       });
+      startPartialPoll();
       if (settings.auto_stop) {
         startEndpointPoll();
       }
@@ -418,12 +469,15 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
     if (stoppingRef.current) return;
     stoppingRef.current = true;
     stopEndpointPoll();
+    stopPartialPoll();
     stopTts();
     const result = recorder.stop();
     if (!result) {
       stoppingRef.current = false;
       return;
     }
+    liveEchoRef.current = "";
+    setLiveEcho(null);
     if (playbackUrl) URL.revokeObjectURL(playbackUrl);
     setPlaybackUrl(URL.createObjectURL(result.wavBlob));
     setTranscribing(true);
@@ -908,48 +962,63 @@ export function ConversationPage({ onNavigate, onNotify }: ConversationPageProps
           </div>
 
           {configured ? (
-            <div className="conversation-composer">
+            <>
               {recorder.recording ? (
-                <button
-                  type="button"
-                  className="recorder-button recording"
-                  onClick={() => void handleStopRecording()}
-                >
-                  <Square size={16} /> 停止录音
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="recorder-button"
-                  onClick={() => void handleStartRecording()}
-                  disabled={transcribing || sending}
-                >
-                  {transcribing ? <Loader2 size={16} className="spin" /> : <Mic size={16} />} 语音输入
-                </button>
-              )}
-              {playbackUrl ? (
-                <button type="button" className="recorder-button replay" onClick={handlePlayback}>
-                  <Play size={14} />
-                </button>
+                <div className="conversation-live-echo" aria-live="polite">
+                  <Loader2 size={12} className="spin" />
+                  {liveEcho ? (
+                    <>
+                      <span>正在识别：</span>
+                      <b>{liveEcho}</b>
+                    </>
+                  ) : (
+                    <span>正在聆听…</span>
+                  )}
+                </div>
               ) : null}
-              <textarea
-                className="conversation-input"
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="输入英文，或点击麦克风录音转写…"
-                disabled={sending}
-                rows={2}
-              />
-              <button
-                type="button"
-                className="button-primary conversation-send"
-                onClick={() => void sendTurn(draft)}
-                disabled={sending || !draft.trim()}
-              >
-                {sending ? <Loader2 size={14} className="spin" /> : <Send size={14} />} 发送
-              </button>
-            </div>
+              <div className="conversation-composer">
+                {recorder.recording ? (
+                  <button
+                    type="button"
+                    className="recorder-button recording"
+                    onClick={() => void handleStopRecording()}
+                  >
+                    <Square size={16} /> 停止录音
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="recorder-button"
+                    onClick={() => void handleStartRecording()}
+                    disabled={transcribing || sending}
+                  >
+                    {transcribing ? <Loader2 size={16} className="spin" /> : <Mic size={16} />} 语音输入
+                  </button>
+                )}
+                {playbackUrl ? (
+                  <button type="button" className="recorder-button replay" onClick={handlePlayback}>
+                    <Play size={14} />
+                  </button>
+                ) : null}
+                <textarea
+                  className="conversation-input"
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="输入英文，或点击麦克风录音转写…"
+                  disabled={sending}
+                  rows={2}
+                />
+                <button
+                  type="button"
+                  className="button-primary conversation-send"
+                  onClick={() => void sendTurn(draft)}
+                  disabled={sending || !draft.trim()}
+                >
+                  {sending ? <Loader2 size={14} className="spin" /> : <Send size={14} />} 发送
+                </button>
+              </div>
+            </>
           ) : (
             <div className="conversation-composer-hint">
               <AlertCircle size={14} />

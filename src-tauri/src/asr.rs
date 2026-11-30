@@ -171,6 +171,52 @@ impl AsrEngine {
     }
 }
 
+/// M26 streaming ASR merge: combine the previously displayed partial text
+/// with the newest cumulative whisper output, keeping the stable prefix and
+/// only appending newly recognized words.
+///
+/// Whisper is not incremental, so the conversation page re-transcribes the
+/// latest audio every ~800ms and receives the *cumulative* text. Between two
+/// polls only the tail changes; the longest suffix of `previous` that is also
+/// a prefix of `next` is treated as the overlap and deduplicated. When no
+/// overlap exists (recognition changed its mind) the newest text replaces the
+/// old one, and when `next` is fully covered nothing is appended.
+pub fn merge_partial_text(previous: &str, next: &str) -> String {
+    let previous = previous.trim();
+    let next = next.trim();
+    if next.is_empty() {
+        return previous.to_string();
+    }
+    if previous.is_empty() {
+        return next.to_string();
+    }
+    let prev_words: Vec<&str> = previous.split_whitespace().collect();
+    let next_words: Vec<&str> = next.split_whitespace().collect();
+    let max = prev_words.len().min(next_words.len());
+    let mut overlap = 0usize;
+    for candidate in (1..=max).rev() {
+        let mut matches = true;
+        for index in 0..candidate {
+            if prev_words[prev_words.len() - candidate + index] != next_words[index] {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            overlap = candidate;
+            break;
+        }
+    }
+    if overlap == 0 {
+        return next.to_string();
+    }
+    if overlap == next_words.len() {
+        return previous.to_string();
+    }
+    let tail = next_words[overlap..].join(" ");
+    format!("{previous} {tail}")
+}
+
 /// Build the public transcription summary from a raw whisper pass.
 fn to_transcription(result: &RunResult) -> Transcription {
     let text = result
@@ -471,3 +517,40 @@ mod tests {
         );
     }
 }
+#[test]
+fn merge_partial_text_appends_only_new_words() {
+    // 两轮累计文本共享前缀，只追加新词，避免实时回显重复。
+    assert_eq!(merge_partial_text("hello world", "hello world today"), "hello world today");
+    assert_eq!(
+        merge_partial_text("i am going", "i am going to the store"),
+        "i am going to the store"
+    );
+    // 标点粘连在单词上，仍按词对齐去重。
+    assert_eq!(
+        merge_partial_text("hi, how are you", "hi, how are you doing"),
+        "hi, how are you doing"
+    );
+}
+
+#[test]
+fn merge_partial_text_keeps_previous_when_no_new_words() {
+    assert_eq!(merge_partial_text("hello world", "hello world"), "hello world");
+}
+
+#[test]
+fn merge_partial_text_resets_when_recognition_changes() {
+    // 无重叠：识别器改口，直接以最新文本替换，避免把互相冲突的内容拼在一起。
+    assert_eq!(
+        merge_partial_text("i am going", "i'm going to the store"),
+        "i'm going to the store"
+    );
+}
+
+#[test]
+fn merge_partial_text_handles_empty_inputs() {
+    assert_eq!(merge_partial_text("", "hello"), "hello");
+    assert_eq!(merge_partial_text("hello", ""), "hello");
+    assert_eq!(merge_partial_text("", ""), "");
+    assert_eq!(merge_partial_text("  ", " hello  "), "hello");
+}
+

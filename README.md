@@ -6,6 +6,16 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M26：完整流式 ASR（逐段增量转写与实时回显）。**
+
+M26 新增并验收：
+
+- 实时回显：录音过程中每 800ms 把最新整段音频送后端 `transcribe_partial` 做一次部分转写，对话页输入框上方实时显示“正在识别：…”（`conversation-live-echo`），说话时文字随说话进度逐段出现；
+- 增量去重：Whisper 非增量模型，两次轮询返回的都是「截止当前」的累计文本；新增 `mergePartialTranscript`（前端 `src/lib/asrMerge.ts`）与后端 `asr.rs::merge_partial_text` 同算法——取上一轮回显的最长后缀 ∩ 本轮文本的最长前缀作为重叠去重，只追加新词；识别器改口（无重叠）时以最新文本替换，避免把互相冲突的内容拼在一起；
+- 并发保护：部分转写与自动停止端点检测各自独立轮询，`partialInFlightRef` 防止推理重叠、`stoppingRef` 防止停止后继续转写；停止 / 取消 / 卸载时清理两套轮询；预览模式或后端繁忙时静默降级，不打断录音；
+- 停止后收敛：停止录音后清空回显，仍走既有全量 `transcribe_speech` 把最终转写填入输入框（回显只是预览，最终以全量识别为准）；
+- 回归：前端 39 项测试（新增回显合并单测 5 项 + 「录音中实时回显、去重不重复、停止后替换为最终全量」用例 1 项）+ Rust 111 项全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build` 通过。
+
 **M25：流式 TTS（分块增量合成）。**
 
 M25 新增并验收：
@@ -336,9 +346,9 @@ Janus/
 - 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
 
-## 下一步：M25（已完成）
+## 下一步：M26（已完成）
 
-M25 流式 TTS（分块增量合成：播放当前句子的同时并行预合成后续句子）已完成；剩余：完整流式 ASR（逐段增量转写与实时回显）、音素级发音评分（音素/韵律对齐）与学习数据云同步接口；随后进入 Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单。
+M26 完整流式 ASR（逐段增量转写与实时回显：录音中按 800ms 轮询部分转写、最长前缀重叠去重、输入框上方实时回显，停止后以全量转写收敛）已完成；剩余：音素级发音评分（音素/韵律对齐）、学习数据云同步接口与打包发布 v1.0.0（Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单）。
 
 ## 设计边界
 
@@ -349,5 +359,5 @@ M25 流式 TTS（分块增量合成：播放当前句子的同时并行预合成
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 107 项 + 前端 33 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 111 项 + 前端 39 项）。
 

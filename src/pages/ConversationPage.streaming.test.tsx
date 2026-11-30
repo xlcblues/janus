@@ -17,9 +17,11 @@ vi.mock("../lib/desktop", () => ({
 
 const mockRecorderStart = vi.fn().mockResolvedValue(undefined);
 const mockRecorderStop = vi.fn().mockReturnValue(null);
+// 录音状态随 start/stop 变化，便于测试“正在识别”实时回显 UI。
+let mockRecordingState = false;
 vi.mock("../lib/recorder", () => ({
   useRecorder: () => ({
-    recording: false,
+    recording: mockRecordingState,
     result: null,
     error: null,
     start: mockRecorderStart,
@@ -113,6 +115,7 @@ const greeting: ConversationMessage = {
 beforeEach(() => {
   cleanup();
   Element.prototype.scrollIntoView = vi.fn();
+  mockRecordingState = false;
   vi.clearAllMocks();
   localStorage.clear();
   vi.mocked(api.getConversationScenes).mockResolvedValue([scene]);
@@ -484,6 +487,75 @@ describe("ConversationPage streaming", () => {
     await waitFor(() => expect(api.transcribeSpeech).toHaveBeenCalled());
     const input = screen.getByPlaceholderText(/输入英文/) as HTMLInputElement;
     await waitFor(() => expect(input.value).toContain("hello there"));
+  });
+
+  it("streams live ASR echo during recording and replaces it with the final transcript on stop", async () => {
+    vi.mocked(api.getConversationSettings).mockResolvedValue({ ...settings, auto_stop: true });
+    // 录音期间先回报“无语音”，避免过早自动停止；回显确认后再回报静音达标
+    vi.mocked(api.detectSpeechEndpoint).mockResolvedValue({
+      has_speech: false,
+      trailing_silence_ms: 0,
+    });
+    // 部分转写按轮返回累计文本：hello → hello there（第二轮只新增 there）
+    const partialTexts = ["hello", "hello there"];
+    let partialCalls = 0;
+    vi.mocked(api.transcribePartial).mockImplementation(() => {
+      const text = partialTexts[Math.min(partialCalls, partialTexts.length - 1)];
+      partialCalls += 1;
+      return Promise.resolve({ text, confidence: 0.9, low_confidence: false });
+    });
+    mockRecorderStart.mockImplementation(
+      (onSamples?: (wavBytes: Uint8Array, _durationMs: number) => void) => {
+        if (onSamples) {
+          onSamples(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00]), 100);
+        }
+        return Promise.resolve();
+      },
+    );
+    mockRecorderStop.mockImplementation(() => {
+      mockRecordingState = false;
+      return {
+        wavBytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+        wavBlob: new Blob(),
+        durationMs: 200,
+        sampleCount: 4,
+      };
+    });
+    vi.mocked(api.transcribeSpeech).mockResolvedValue({
+      text: "hello there",
+      confidence: 0.9,
+      low_confidence: false,
+    });
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:mock-record"),
+      revokeObjectURL: vi.fn(),
+    });
+
+    render(<ConversationPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /开始对话/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /语音输入/ }));
+    expect(mockRecorderStart).toHaveBeenCalledTimes(1);
+    mockRecordingState = true;
+
+    // 第一轮部分转写（约 800ms 后）→ 输入框上方出现“正在识别：hello”
+    expect(await screen.findByText("正在识别：", undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText("hello")).toBeInTheDocument();
+
+    // 第二轮 → 增量合并为 “hello there”，回显不重复 “hello”
+    expect(await screen.findByText("hello there", undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText("hello")).not.toBeInTheDocument();
+    expect(screen.queryByText("hello hello")).not.toBeInTheDocument();
+
+    // 端点检测回报静音达标 → 自动停止 → 最终全量转写进入输入框，回显消失
+    vi.mocked(api.detectSpeechEndpoint).mockResolvedValue({
+      has_speech: true,
+      trailing_silence_ms: 1300,
+    });
+    await waitFor(() => expect(mockRecorderStop).toHaveBeenCalled(), { timeout: 2500 });
+    await waitFor(() => expect(api.transcribeSpeech).toHaveBeenCalled());
+    const input = screen.getByPlaceholderText(/输入英文/) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toContain("hello there"));
+    expect(screen.queryByText("正在识别：")).not.toBeInTheDocument();
   });
 
 });

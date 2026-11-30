@@ -6,6 +6,15 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M28：学习数据云同步接口。**
+
+M28 新增并验收：
+
+- 云同步设置：设置页新增「云同步」面板——启用开关、服务类型（WebDAV / 自定义 REST）、服务地址、访问令牌（仅存本地 SQLite）、自动同步开关、测试连接与立即同步；首次保存自动生成本机 device_id；
+- 同步协议 v1：快照地址 `{base_url}/janus/snapshot.json`，`Authorization: Bearer <token>`；GET 拉取（404 视为首次同步）、PUT 推送；连接 10s / 读写 45s 超时；
+- 快照与合并：`build_snapshot` 导出单词/句子/熟词状态与学习/听写/朗读日志；状态表按行 LWW（内容相同保留、远端较新替换、否则保留本地），日志表按内容签名去重；替换前自动备份本地库到 `backups/janus-sync-conflict-*.db`；本地缺失内容行跳过并计数（v1 不同步词库内容表）；
+- 回归：Rust 132 项测试（新增 `sync` 模块 14 项：设置/device_id、快照构建、LWW 替换+备份、保留本地、缺失跳过、事件去重、朗读插入、pull 404/401/push/连接测试）+ 前端 44 项全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build` 通过。
+
 **M27：音素级发音评分（音素/韵律对齐）。**
 
 M27 新增并验收：
@@ -330,6 +339,7 @@ Janus/
     src/llm.rs         # OpenAI 兼容 AI 网关：超时/重试/中文错误映射（M5）
     src/reminder.rs    # 每日复习提醒调度：本地时间计算与通知触发（M7）
     src/update.rs       # 版本比较与 GitHub Releases 更新检查（M8）
+    src/sync.rs         # 学习数据云同步：快照构建、LWW 合并与冲突备份（M28）
     src/seed_words.rs   # 6 本内置词书种子数据：小学/初中/高中/大学/雅思/专业（M9）
     src/db.rs          # SQLite 迁移、SRS/自适应记忆、听力/听写/朗读/对话、事件、计划/提醒/语音设备、词书/学习配置/熟词本（M2–M10）
   dist/                # Vite 生产构建，可重新生成
@@ -356,10 +366,11 @@ Janus/
 - 版本与更新：更新检查基于 GitHub Releases（`xlcblues/janus`），需要联网；无新版、网络失败或平台不支持均有明确中文降级提示；
 - 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
+- 学习数据云同步：支持 WebDAV / 自定义 REST 快照（GET/PUT `{base_url}/janus/snapshot.json`，Bearer Token），状态 LWW 行级合并 + 日志去重 + 冲突自动备份，令牌仅存本地数据库（M28）；
 
-## 下一步：M28（进行中）
+## 下一步：M29（进行中）
 
-M27 音素级发音评分（音素/韵律对齐）已完成；剩余：学习数据云同步接口（M28）与打包发布 v1.0.0（M29：版本号统一 1.0.0、NSIS 安装器与 GitHub Releases 发布检查清单）。
+M28 学习数据云同步接口已完成；剩余：打包发布 v1.0.0（M29：版本号统一 1.0.0、NSIS 安装器与 GitHub Releases 发布检查清单）。
 
 ## 设计边界
 
@@ -370,5 +381,5 @@ M27 音素级发音评分（音素/韵律对齐）已完成；剩余：学习数
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 118 项 + 前端 44 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 132 项 + 前端 44 项）。
 

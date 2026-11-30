@@ -402,6 +402,36 @@ export interface MicrophoneSettings {
   device_label: string;
 }
 
+export interface SyncSettings {
+  enabled: boolean;
+  provider: string;
+  base_url: string;
+  token: string;
+  auto_sync: boolean;
+  device_id: string;
+}
+
+export interface MergeReport {
+  inserted: number;
+  replaced: number;
+  kept: number;
+  skipped_missing_content: number;
+  backup_path: string | null;
+}
+
+export interface SyncReport {
+  device_id: string;
+  merge: MergeReport;
+  pushed: boolean;
+}
+
+export interface SyncTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+
 export interface Wordbook {
   id: number;
   code: string;
@@ -542,6 +572,16 @@ export const emptyMicrophoneSettings: MicrophoneSettings = {
   device_id: "",
   device_label: "",
 };
+
+export const emptySyncSettings: SyncSettings = {
+  enabled: false,
+  provider: "webdav",
+  base_url: "",
+  token: "",
+  auto_sync: false,
+  device_id: "",
+};
+
 
 export const emptyLearningConfig: LearningConfig = {
   enabled: true,
@@ -701,6 +741,12 @@ export const api = {
   getAppVersion: () => invokeCommand<string>("get_app_version"),
   getAppDataDir: () => invokeCommand<string>("get_app_data_dir"),
   checkForUpdate: () => invokeCommand<UpdateCheck>("check_for_update"),
+  getSyncSettings: () => invokeCommand<SyncSettings>("get_sync_settings"),
+  saveSyncSettings: (settings: SyncSettings) =>
+    invokeCommand<SyncSettings>("save_sync_settings", { settings }),
+  syncNow: () => invokeCommand<SyncReport>("sync_now"),
+  testSyncConnection: (settings: SyncSettings) =>
+    invokeCommand<SyncTestResult>("test_sync_connection", { settings }),
   openUrl: (url: string) => invokeCommand<void>("open_url", { url })
 };
 

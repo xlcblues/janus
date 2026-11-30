@@ -2689,6 +2689,86 @@
   color: var(--accent-ink);
   font-size: 12px;
   font-weight: 600;
+
+/* ---- M28 云同步 ---- */
+
+.sync-form-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.sync-form-row label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sync-form-row input,
+.sync-form-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.sync-form-row input:focus,
+.sync-form-row select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.sync-action-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-result-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.sync-result-box.sync-ok {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.sync-result-box.sync-err {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.sync-status-row {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sync-result-box.sync-ok .sync-status-row {
+  color: var(--success);
+}
+
+.sync-result-box.sync-err .sync-status-row {
+  color: var(--danger);
+}
+
+.sync-backup-hint {
+  color: var(--text-3);
+  font: 500 10px/16px var(--font-mono);
+  overflow-wrap: anywhere;
+}
 }
 
 

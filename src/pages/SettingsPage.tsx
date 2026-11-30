@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bell, CloudOff, Download, Library, Mic, Save } from "lucide-react";
+import { Bell, CloudSync, Download, Library, Mic, Save } from "lucide-react";
 import {
   api,
   emptyLearningConfig,
   emptyMicrophoneSettings,
   emptyReminderSettings,
+  emptySyncSettings,
   toUserMessage,
 } from "../lib/api";
 import type {
   LearningConfig,
   MicrophoneSettings,
   ReminderSettings,
+  SyncReport,
+  SyncSettings,
+  SyncTestResult,
   UpdateCheck,
   Wordbook,
   WordbookCatalogEntry,
@@ -39,22 +43,30 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [syncSettings, setSyncSettings] = useState<SyncSettings>(emptySyncSettings);
+  const [syncTesting, setSyncTesting] = useState(false);
+  const [syncSyncing, setSyncSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<SyncTestResult | null>(null);
+  const [syncSummary, setSyncSummary] = useState<SyncReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [nextReminder, nextMic, nextLearning, nextBooks, nextCatalog] = await Promise.all([
-        api.getReminderSettings(),
-        api.getMicrophoneSettings(),
-        api.getLearningConfig(),
-        api.getWordbooks(),
-        api.getWordbookCatalog(),
-      ]);
+      const [nextReminder, nextMic, nextLearning, nextBooks, nextCatalog, nextSync] =
+        await Promise.all([
+          api.getReminderSettings(),
+          api.getMicrophoneSettings(),
+          api.getLearningConfig(),
+          api.getWordbooks(),
+          api.getWordbookCatalog(),
+          api.getSyncSettings(),
+        ]);
       setReminder(nextReminder);
       setMic(nextMic);
       setLearningConfig(nextLearning);
       setWordbooks(nextBooks);
       setCatalog(nextCatalog);
+      setSyncSettings(nextSync);
       setLoaded(true);
       setNotice(null);
     } catch (error) {
@@ -105,6 +117,10 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
 
   const updateLearning = (patch: Partial<LearningConfig>) => {
     setLearningConfig((current) => ({ ...current, ...patch }));
+  };
+
+  const updateSync = (patch: Partial<SyncSettings>) => {
+    setSyncSettings((current) => ({ ...current, ...patch }));
   };
 
   const toggleBook = (code: string) => {
@@ -169,13 +185,41 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
     api.openUrl(updateCheck.download_url).catch((error) => setUpdateError(toUserMessage(error)));
   };
 
+  const handleTestSync = async () => {
+    setSyncTesting(true);
+    setSyncResult(null);
+    try {
+      const result = await api.testSyncConnection(syncSettings);
+      setSyncResult(result);
+    } catch (error) {
+      setSyncResult({ ok: false, latency_ms: 0, message: toUserMessage(error) });
+    } finally {
+      setSyncTesting(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncSyncing(true);
+    setSyncSummary(null);
+    try {
+      const report = await api.syncNow();
+      setSyncSummary(report);
+      onNotify("云同步完成，学习数据已与服务器合并。");
+    } catch (error) {
+      setNotice(toUserMessage(error));
+    } finally {
+      setSyncSyncing(false);
+    }
+  };
+
   const handleSave = async () => {
     setBusy(true);
     try {
       await api.saveReminderSettings(reminder);
       await api.saveMicrophoneSettings(mic);
       await api.saveLearningConfig(learningConfig);
-      onNotify("词库、每日学习数量、提醒与语音设备设置已保存。");
+      setSyncSettings(await api.saveSyncSettings(syncSettings));
+      onNotify("词库、每日学习数量、提醒、语音设备与云同步设置已保存。");
     } catch (error) {
       setNotice(toUserMessage(error));
     } finally {
@@ -189,7 +233,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
         <div>
           <p className="eyebrow">设置 · M8</p>
           <h1>设置</h1>
-          <p>每日学习数量、复习提醒、语音设备与数据边界。所有设置仅保存在本地数据库。</p>
+          <p>每日学习数量、复习提醒、语音设备与云同步。所有设置仅保存在本地数据库。</p>
         </div>
         <div className="learning-heading-actions">
           <button type="button" className="button-secondary" onClick={() => void refresh()} disabled={busy}>
@@ -458,15 +502,105 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
           </div>
         </section>
 
-        <section className="panel analytics-note" aria-labelledby="sync-title">
-          <div className="boundary-title">
-            <CloudOff size={18} />
-            <b id="sync-title">数据边界</b>
+        <section className="panel settings-panel" aria-labelledby="sync-title">
+          <div className="panel-heading">
+            <CloudSync size={16} />
+            <b id="sync-title">云同步</b>
+            <span>sync</span>
           </div>
-          <p>
-            学习数据默认保存在本地，可随时在「学习数据」页导出 JSON 或清除并自动备份。
-            云同步接口将在后续里程碑接入，当前不向任何服务器上传学习记录。
-          </p>
+          <div className="settings-panel-body">
+            <p className="settings-hint">
+              将单词、句子、听力与口语学习记录同步到 WebDAV 或自定义 REST 服务，便于多设备迁移与备份。
+              快照地址为 <code>{"{base_url}/janus/snapshot.json"}</code>，使用 Bearer Token 鉴权；令牌仅保存在本机数据库。
+            </p>
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={syncSettings.enabled}
+                onChange={(event) => updateSync({ enabled: event.target.checked })}
+              />
+              <span>启用云同步</span>
+            </label>
+            <div className="sync-form-row">
+              <label htmlFor="sync-provider">服务类型</label>
+              <select
+                id="sync-provider"
+                value={syncSettings.provider}
+                onChange={(event) => updateSync({ provider: event.target.value })}
+              >
+                <option value="webdav">WebDAV</option>
+                <option value="rest">自定义 REST</option>
+              </select>
+            </div>
+            <div className="sync-form-row">
+              <label htmlFor="sync-base-url">服务地址</label>
+              <input
+                id="sync-base-url"
+                type="text"
+                value={syncSettings.base_url}
+                placeholder="https://example.com/dav/janus"
+                onChange={(event) => updateSync({ base_url: event.target.value })}
+              />
+            </div>
+            <div className="sync-form-row">
+              <label htmlFor="sync-token">访问令牌</label>
+              <input
+                id="sync-token"
+                type="password"
+                value={syncSettings.token}
+                placeholder="WebDAV 密码或 API Key"
+                onChange={(event) => updateSync({ token: event.target.value })}
+              />
+            </div>
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={syncSettings.auto_sync}
+                onChange={(event) => updateSync({ auto_sync: event.target.checked })}
+              />
+              <span>自动同步（v1 仅保存开关，同步由「立即同步」触发）</span>
+            </label>
+            <div className="sync-action-row">
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => void handleTestSync()}
+                disabled={syncTesting}
+              >
+                {syncTesting ? "测试中…" : "测试连接"}
+              </button>
+              <button
+                type="button"
+                className="button-primary"
+                onClick={() => void handleSyncNow()}
+                disabled={syncSyncing}
+              >
+                {syncSyncing ? "同步中…" : "立即同步"}
+              </button>
+            </div>
+            {syncResult ? (
+              <div className={`sync-result-box ${syncResult.ok ? "sync-ok" : "sync-err"}`}>
+                <span className="sync-status-row">
+                  {syncResult.ok ? "连接成功" : "连接失败"} · {syncResult.latency_ms} ms
+                </span>
+                <span>{syncResult.message}</span>
+              </div>
+            ) : null}
+            {syncSummary ? (
+              <div className="sync-result-box sync-ok">
+                <span className="sync-status-row">
+                  同步完成：新增 {syncSummary.merge.inserted} · 更新 {syncSummary.merge.replaced} · 保留{" "}
+                  {syncSummary.merge.kept} · 跳过 {syncSummary.merge.skipped_missing_content}
+                  {syncSummary.pushed ? " · 已推送" : " · 无需推送"}
+                </span>
+                {syncSummary.merge.backup_path ? (
+                  <span className="sync-backup-hint">
+                    冲突合并前本地数据已备份：{syncSummary.merge.backup_path}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </section>
       </div>
     </div>

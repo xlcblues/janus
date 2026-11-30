@@ -6,6 +6,7 @@ mod llm;
 mod reminder;
 mod seed_audio;
 mod seed_words;
+mod sync;
 mod update;
 
 use crate::asr::AsrEngine;
@@ -1080,6 +1081,66 @@ fn save_reminder_settings(
     Ok(())
 }
 
+#[tauri::command]
+fn get_sync_settings(state: tauri::State<'_, AppState>) -> Result<sync::SyncSettings, String> {
+    with_db_read(state.inner(), |conn| sync::read_sync_settings(conn))
+}
+
+#[tauri::command]
+fn save_sync_settings(
+    state: tauri::State<'_, AppState>,
+    settings: sync::SyncSettings,
+) -> Result<sync::SyncSettings, String> {
+    with_db_write(state.inner(), |conn| sync::save_sync_settings(conn, &settings))
+}
+
+#[tauri::command]
+async fn test_sync_connection(
+    state: tauri::State<'_, AppState>,
+    settings: sync::SyncSettings,
+) -> Result<sync::SyncTestResult, String> {
+    let _ = state.inner();
+    let result = tauri::async_runtime::spawn_blocking(move || sync::test_sync_connection(&settings))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(result)
+}
+
+/// 执行一次完整同步：拉取远端快照 → 合并进本地 → 构建合并后快照 → 推回远端。
+#[tauri::command]
+async fn sync_now(state: tauri::State<'_, AppState>) -> Result<sync::SyncReport, String> {
+    let data_dir = state.data_dir.clone();
+    let backup_dir = data_dir.join("backups");
+    let settings = with_db_read(state.inner(), |conn| sync::read_sync_settings(conn))?;
+    if !settings.enabled {
+        return Err("请先在设置中开启云同步并填写同步地址。".to_string());
+    }
+
+    let pull_settings = settings.clone();
+    let remote = tauri::async_runtime::spawn_blocking(move || sync::pull_snapshot(&pull_settings))
+        .await
+        .map_err(|error| error.to_string())??;
+
+    let merge = with_db_write(state.inner(), |conn| match remote {
+        Some(snapshot) => sync::merge_snapshot(conn, snapshot, &backup_dir),
+        None => Ok(sync::MergeReport::default()),
+    })?;
+
+    let device_id = settings.device_id.clone();
+    let snapshot = with_db_read(state.inner(), |conn| sync::build_snapshot(conn, &device_id))?;
+
+    let push_settings = settings.clone();
+    tauri::async_runtime::spawn_blocking(move || sync::push_snapshot(&push_settings, &snapshot))
+        .await
+        .map_err(|error| error.to_string())??;
+
+    Ok(sync::SyncReport {
+        device_id,
+        merge,
+        pushed: true,
+    })
+}
+
 fn app_builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -1185,6 +1246,10 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             save_microphone_settings,
             get_notification_permission,
             send_test_notification,
+            get_sync_settings,
+            save_sync_settings,
+            sync_now,
+            test_sync_connection,
             get_app_version,
             get_app_data_dir,
             check_for_update,

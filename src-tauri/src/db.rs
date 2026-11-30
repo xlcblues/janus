@@ -3559,7 +3559,7 @@ pub struct TodayProgress {
 
 const REMINDER_KEY: &str = "reminder";
 
-fn read_setting<T>(conn: &Connection, key: &str) -> Result<T, AppError>
+pub fn read_setting<T>(conn: &Connection, key: &str) -> Result<T, AppError>
 where
     T: Default + for<'de> Deserialize<'de>,
 {
@@ -3572,7 +3572,7 @@ where
     }
 }
 
-fn write_setting<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<(), AppError> {
+pub fn write_setting<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<(), AppError> {
     let json = serde_json::to_string(value)?;
     conn.execute(
         "INSERT INTO app_settings(key, value) VALUES (?1, ?2)

@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::seed_audio::{wav_duration_ms, SEED_CLIPS};
 use crate::seed_words::BOOKS as SEED_BOOKS;
+use crate::phonemes::{self, PhonemeFeedback, WeakPhoneme};
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 11;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS words (
@@ -283,6 +284,11 @@ ALTER TABLE wordbooks ADD COLUMN kind TEXT NOT NULL DEFAULT 'builtin';
 const MIGRATION_10: &str = r#"
 ALTER TABLE speaking_attempts ADD COLUMN pronunciation_percent INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE speaking_attempts ADD COLUMN speech_rate_wpm REAL NOT NULL DEFAULT 0.0;
+"#;
+
+const MIGRATION_11: &str = r#"
+ALTER TABLE speaking_attempts ADD COLUMN phoneme_detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE speaking_attempts ADD COLUMN phoneme_percent INTEGER NOT NULL DEFAULT 0;
 "#;
 
 #[derive(Debug)]
@@ -604,6 +610,12 @@ pub struct SpeakingResult {
     pub speech_rate_wpm: f64,
     /// 0..100 fluency score from the speech-rate band (80-160 wpm ideal).
     pub fluency_percent: i64,
+    /// M27: per-phoneme feedback derived by mapping each correctly-read
+    /// word's confidence onto its dictionary/heuristic phonemes.
+    pub phonemes: Vec<PhonemeFeedback>,
+    /// 0..100 mean phoneme confidence across all phonemes of correctly-read
+    /// words (phoneme-count-weighted complement to pronunciation_percent).
+    pub phoneme_percent: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -624,6 +636,9 @@ pub struct SpeakingStats {
     pub low_confidence_attempts: i64,
     pub total_duration_ms: i64,
     pub weakest_segments: Vec<SpeakingWeakSegment>,
+    /// M27: phonemes with the lowest average confidence across attempts
+    /// (grouped by phoneme + word, only below the weak threshold).
+    pub weakest_phonemes: Vec<WeakPhoneme>,
 }
 
 #[derive(Debug, Clone)]
@@ -716,6 +731,12 @@ fn migrate(conn: &mut Connection) -> SqliteResult<()> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_10)?;
         tx.execute_batch("PRAGMA user_version = 10;")?;
+        tx.commit()?;
+    }
+    if version < 11 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_11)?;
+        tx.execute_batch("PRAGMA user_version = 11;")?;
         tx.commit()?;
     }
     Ok(())
@@ -2695,10 +2716,39 @@ pub fn record_speaking_attempt(
         0.0
     };
     let fluency_percent = fluency_percent(speech_rate_wpm);
+    // M27: expand every correctly-read word into phonemes and map the word's
+    // recognizer confidence onto each phoneme, producing per-phoneme feedback
+    // (symbol, word, stress, confidence, weak flag) for the learner.
+    let mut phonemes: Vec<PhonemeFeedback> = Vec::new();
+    for word in &words {
+        if word.status != "correct" {
+            continue;
+        }
+        let confidence = word.pron_score.unwrap_or(0.5);
+        let expansion = phonemes::word_to_phonemes(&word.word);
+        for p in &expansion.phonemes {
+            phonemes.push(PhonemeFeedback {
+                phoneme: p.symbol.to_string(),
+                word: expansion.word.clone(),
+                stress: p.stress,
+                confidence,
+                weak: confidence < phonemes::WEAK_PHONEME_THRESHOLD,
+                approx: expansion.approx,
+            });
+        }
+    }
+    let phoneme_total = phonemes.len() as i64;
+    let phoneme_percent = if phoneme_total > 0 {
+        let sum: f64 = phonemes.iter().map(|p| p.confidence).sum();
+        (sum / phoneme_total as f64 * 100.0).round() as i64
+    } else {
+        0
+    };
+    let phoneme_detail = serde_json::to_string(&phonemes).unwrap_or_else(|_| "[]".to_string());
     let now = now_secs();
     conn.execute(
-        "INSERT INTO speaking_attempts (clip_id, segment_id, expected, transcribed, word_matches, word_total, accuracy_percent, pronunciation_percent, speech_rate_wpm, confidence, low_confidence, duration_ms, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT INTO speaking_attempts (clip_id, segment_id, expected, transcribed, word_matches, word_total, accuracy_percent, pronunciation_percent, speech_rate_wpm, phoneme_percent, phoneme_detail, confidence, low_confidence, duration_ms, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             clip_id,
             segment_id,
@@ -2709,6 +2759,8 @@ pub fn record_speaking_attempt(
             accuracy_percent,
             pronunciation_percent,
             speech_rate_wpm,
+            phoneme_percent,
+            phoneme_detail,
             confidence,
             low_confidence as i64,
             duration_ms,
@@ -2732,6 +2784,8 @@ pub fn record_speaking_attempt(
         pronunciation_percent,
         speech_rate_wpm,
         fluency_percent,
+        phonemes,
+        phoneme_percent,
     })
 }
 
@@ -2822,6 +2876,52 @@ pub fn get_speaking_stats(conn: &Connection) -> Result<SpeakingStats, AppError> 
         })?
         .collect::<SqliteResult<Vec<_>>>()?;
 
+    // M27: aggregate phoneme feedback stored as JSON across attempts, group
+    // by (phoneme, word), and surface the phonemes with the lowest average
+    // confidence (only below the weak threshold) as practice targets.
+    let mut phoneme_buckets: std::collections::HashMap<(String, String), (i64, f64)> =
+        std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT phoneme_detail FROM speaking_attempts
+             WHERE phoneme_detail IS NOT NULL AND phoneme_detail != ''",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            if let Ok(json) = row {
+                if let Ok(list) = serde_json::from_str::<Vec<PhonemeFeedback>>(&json) {
+                    for feedback in list {
+                        let bucket = phoneme_buckets
+                            .entry((feedback.phoneme.clone(), feedback.word.clone()))
+                            .or_insert((0, 0.0));
+                        bucket.0 += 1;
+                        bucket.1 += feedback.confidence;
+                    }
+                }
+            }
+        }
+    }
+    let mut weakest_phonemes: Vec<WeakPhoneme> = phoneme_buckets
+        .into_iter()
+        .map(|((phoneme, word), (attempts, sum))| WeakPhoneme {
+            phoneme,
+            word,
+            attempts,
+            avg_confidence: sum / attempts as f64,
+        })
+        .filter(|weak| weak.avg_confidence < phonemes::WEAK_PHONEME_THRESHOLD)
+        .collect();
+    // Deterministic order: lowest average confidence first, then more
+    // frequent groups, then phoneme symbol (the frontend limits display).
+    weakest_phonemes.sort_by(|a, b| {
+        a.avg_confidence
+            .partial_cmp(&b.avg_confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.attempts.cmp(&a.attempts))
+            .then_with(|| a.phoneme.cmp(&b.phoneme))
+            .then_with(|| a.word.cmp(&b.word))
+    });
+
     Ok(SpeakingStats {
         total_attempts,
         today_attempts,
@@ -2834,6 +2934,7 @@ pub fn get_speaking_stats(conn: &Connection) -> Result<SpeakingStats, AppError> 
         low_confidence_attempts,
         total_duration_ms,
         weakest_segments,
+        weakest_phonemes,
     })
 }
 
@@ -4330,10 +4431,89 @@ mod tests {
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            10
+            11
         );
+        // M27: correctly-read words expand into phonemes with stress; the
+        // parent word's confidence is mapped onto each phoneme.
+        assert!(!result.phonemes.is_empty());
+        assert!(result.phonemes.iter().all(|p| p.stress >= 0 && p.stress <= 2));
+        let weak: Vec<&str> = result
+            .phonemes
+            .iter()
+            .filter(|p| p.weak)
+            .map(|p| p.word.as_str())
+            .collect();
+        // Only "depends" (confidence 0.6) falls below the 0.7 weak threshold.
+        assert!(weak.iter().all(|word| *word == "depends"));
+        assert!(weak.len() >= 7);
+        // phoneme-count-weighted mean: 18 phonemes summing to 13.3 -> 74%.
+        assert_eq!(result.phoneme_percent, 74);
         let stats = get_speaking_stats(&conn).unwrap();
         assert_eq!(stats.pronunciation_percent, 80);
+        // The aggregated weakest phoneme list is led by "depends" phonemes:
+        // 6 distinct phonemes (D occurs twice), all below the weak threshold.
+        assert!(stats
+            .weakest_phonemes
+            .iter()
+            .all(|weak| weak.word == "depends"));
+        assert_eq!(stats.weakest_phonemes.len(), 6);
+        assert!(stats
+            .weakest_phonemes
+            .iter()
+            .any(|weak| weak.attempts == 2));
+    }
+
+    #[test]
+    fn speaking_weakest_phonemes_aggregate_across_attempts() {
+        let mut conn = test_conn();
+        ensure_seed_listening_clips(&mut conn).unwrap();
+        // Two attempts, both weak on the same phoneme of the same word.
+        for prob in [0.6, 0.65] {
+            record_speaking_attempt(
+                &mut conn,
+                1,
+                1,
+                "It depends on how you look at it.".to_string(),
+                0.5,
+                false,
+                4000,
+                &[SpeakingWordScore { word: "depends".into(), prob }],
+            )
+            .unwrap();
+        }
+        let stats = get_speaking_stats(&conn).unwrap();
+        let entry = stats
+            .weakest_phonemes
+            .iter()
+            .find(|weak| weak.word == "depends" && weak.phoneme == "IH")
+            .unwrap();
+        assert_eq!(entry.attempts, 2);
+        assert!((entry.avg_confidence - 0.625).abs() < 1e-9);
+        // A fresh database with only strong attempts has no weak phonemes.
+        let mut fresh = test_conn();
+        ensure_seed_listening_clips(&mut fresh).unwrap();
+        // All expected words are read with high confidence, so no phoneme
+        // falls below the weak threshold.
+        let strong_scores: Vec<SpeakingWordScore> = ["It", "depends", "on", "how", "you", "look", "at", "it"]
+            .iter()
+            .map(|word| SpeakingWordScore { word: (*word).into(), prob: 0.95 })
+            .collect();
+        record_speaking_attempt(
+            &mut fresh,
+            1,
+            1,
+            "It depends on how you look at it.".to_string(),
+            0.9,
+            false,
+            4000,
+            &strong_scores,
+        )
+        .unwrap();
+        let stats = get_speaking_stats(&fresh).unwrap();
+        assert!(stats.weakest_phonemes.is_empty());
+        // Historical weak attempts are not erased by a later strong attempt.
+        let stats = get_speaking_stats(&conn).unwrap();
+        assert!(stats.weakest_phonemes.iter().any(|weak| weak.attempts == 2));
     }
 
     #[test]

@@ -191,6 +191,10 @@ export interface SpeakingResult {
   speech_rate_wpm: number;
   /** 0..100 流利度（语速区间评分）。 */
   fluency_percent: number;
+  /** M27: 逐音素反馈（正确单词展开为音素，置信度映射到每个音素）。 */
+  phonemes: PhonemeFeedback[];
+  /** 0..100 音素维度（正确单词全部音素的置信度均值）。 */
+  phoneme_percent: number;
 }
 
 export interface SpeakingWeakSegment {
@@ -201,6 +205,26 @@ export interface SpeakingWeakSegment {
   accuracy_percent: number;
 }
 
+/** M27: one phoneme-level feedback entry (ARPABET symbol + stress). */
+export interface PhonemeFeedback {
+  phoneme: string;
+  word: string;
+  stress: number;
+  /** 0..1 recognizer confidence mapped from the parent word. */
+  confidence: number;
+  /** True when confidence is below the weak threshold (0.7). */
+  weak: boolean;
+  /** True when the expansion is heuristic (approx), not a dictionary entry. */
+  approx: boolean;
+}
+
+export interface WeakPhoneme {
+  phoneme: string;
+  word: string;
+  attempts: number;
+  avg_confidence: number;
+}
+
 export interface SpeakingStats {
   total_attempts: number;
   today_attempts: number;
@@ -209,6 +233,8 @@ export interface SpeakingStats {
   low_confidence_attempts: number;
   total_duration_ms: number;
   weakest_segments: SpeakingWeakSegment[];
+  /** M27: 平均置信度最低的音素（按音素+单词聚合，仅低于薄弱阈值）。 */
+  weakest_phonemes: WeakPhoneme[];
 }
 
 

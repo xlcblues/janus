@@ -26,6 +26,7 @@ import type {
   WordFeedback,
 } from "../lib/api";
 import { isTauriRuntime } from "../lib/desktop";
+import { dedupeWeakHints, weakPhonemeFromStats, weakPhonemeHints } from "../lib/phonemes";
 import { useRecorder } from "../lib/recorder";
 import type { NavId } from "../data/navigation";
 
@@ -554,6 +555,9 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                       发音 <b>{result.pronunciation_percent}%</b>
                     </span>
                     <span className="dimension-chip">
+                      音素 <b>{result.phoneme_percent}%</b>
+                    </span>
+                    <span className="dimension-chip">
                       流利度 <b>{result.fluency_percent}%</b>
                     </span>
                   </div>
@@ -591,6 +595,39 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                       );
                     })}
                   </div>
+
+                  {result.phonemes.length > 0 && (
+                    <div className="phoneme-feedback" aria-label="薄弱音素">
+                      <p className="eyebrow">
+                        薄弱音素
+                        {result.phonemes.some((p) => p.approx && p.weak) && (
+                          <span className="phoneme-approx-note">部分音标为近似</span>
+                        )}
+                      </p>
+                      {(() => {
+                        const hints = dedupeWeakHints(weakPhonemeHints(result.phonemes));
+                        if (hints.length === 0) {
+                          return <p className="phoneme-none">没有明显的薄弱音素。</p>;
+                        }
+                        return (
+                          <div className="phoneme-chips">
+                            {hints.map((hint, index) => (
+                              <span
+                                key={`${hint.arpabet}-${hint.word}-${index}`}
+                                className="phoneme-chip"
+                                title={`${hint.arpabet} · ${hint.word}${hint.stressLabel ? ` · ${hint.stressLabel}` : ""} · ${hint.confidencePercent}%`}
+                              >
+                                <b>{hint.glyph}</b>
+                                <i>{hint.word}</i>
+                                {hint.stressLabel && <em>{hint.stressLabel}</em>}
+                                <span>{hint.confidencePercent}%</span>
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
 
                   {result.fluency_percent < 100 && (
                     <div className="fluency-hint">
@@ -672,6 +709,26 @@ export function SpeakingPage({ onNavigate, onNotify }: SpeakingPageProps) {
                       </span>
                     </li>
                   ))}
+                </ul>
+              </section>
+            )}
+
+            {stats && stats.weakest_phonemes.length > 0 && (
+              <section className="weak-phonemes" aria-label="需要加强的音素">
+                <p className="eyebrow">需要加强的音素</p>
+                <ul>
+                  {stats.weakest_phonemes.slice(0, 5).map((weak, index) => {
+                    const hint = weakPhonemeFromStats(weak);
+                    return (
+                      <li key={`${weak.phoneme}-${weak.word}-${index}`}>
+                        <span className="weak-phoneme-glyph">{hint.glyph}</span>
+                        <span className="weak-phoneme-word">{hint.word}</span>
+                        <span className="weak-phoneme-meta">
+                          {hint.confidencePercent}% · {weak.attempts} 次
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </section>
             )}

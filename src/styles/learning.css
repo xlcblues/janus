@@ -1663,6 +1663,113 @@
   color: var(--gold-ink);
 }
 
+.phoneme-feedback {
+  margin-top: 14px;
+}
+
+.phoneme-feedback .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.phoneme-approx-note {
+  font: 400 10px/14px var(--font-sans);
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+}
+
+.phoneme-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.phoneme-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.phoneme-chip b {
+  font: 700 14px/16px var(--font-mono);
+  color: var(--warning);
+}
+
+.phoneme-chip i {
+  font-style: normal;
+  font-weight: 600;
+}
+
+.phoneme-chip em {
+  font: 500 9px/14px var(--font-sans);
+  font-style: normal;
+  opacity: .75;
+}
+
+.phoneme-chip span {
+  font: 500 10px/14px var(--font-mono);
+  opacity: .8;
+}
+
+.phoneme-none {
+  margin: 8px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.weak-phonemes {
+  margin-top: 14px;
+}
+
+.weak-phonemes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.weak-phonemes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  font-size: 12px;
+}
+
+.weak-phoneme-glyph {
+  font: 700 15px/18px var(--font-mono);
+  color: var(--warning);
+  min-width: 22px;
+  text-align: center;
+}
+
+.weak-phoneme-word {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.weak-phoneme-meta {
+  margin-left: auto;
+  color: var(--text-2);
+  font: 500 10px/14px var(--font-mono);
+}
+
 .speaking-transcript {
   margin-top: 14px;
 }

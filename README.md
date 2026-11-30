@@ -6,6 +6,17 @@ Janus 是太阳系软件系列中的 Windows 桌面端语言学习应用。初�
 
 ## 当前阶段
 
+**M27：音素级发音评分（音素/韵律对齐）。**
+
+M27 新增并验收：
+
+- 离线音素数据源：新增 `src-tauri/src/phonemes.rs`——内置 CMUdict 风格 ARPABET 词典（带重音标记，覆盖朗读练习常见词），未收录单词由字母-音素启发式规则生成近似音标，且明确标记 `approx`，UI 上标注「部分音标为近似」，绝不把猜测音标当作真实词典数据；
+- 音素级评分：`record_speaking_attempt` 把每个读对的单词展开为音素序列，并把该词的 Whisper 词级置信度映射到每个音素；新增 `phonemes`（逐音素：符号/单词/重音/置信度/是否薄弱/是否近似）与 `phoneme_percent`（按音素数加权的音素维度），迁移 v11 新增 `phoneme_detail`（JSON）与 `phoneme_percent` 列；
+- 薄弱音素聚合：`get_speaking_stats` 跨多次朗读聚合 `phoneme_detail`，按「音素 + 单词」分组统计平均置信度，只保留低于 0.7 阈值的薄弱音素，按置信度升序返回 `weakest_phonemes`（前端展示前 5 条）；
+- 韵律对齐边界：重音提示来自词典（0 非重音 / 1 重音 / 2 次重音），离线 whisper 无法测量真实音高/语调，因此「韵律」只做重音提示，不做语调伪造；前端把 ARPABET 映射为 IPA 字形（θ/ð/ʃ/ŋ 等）展示；
+- 前端展示：评测结果新增「音素」维度徽标与「薄弱音素」区块（IPA 字形 + 单词 + 重音 + 置信度），朗读统计页新增「需要加强的音素」列表（`src/lib/phonemes.ts` 提供 `ipaGlyph`/`weakPhonemeHints`/`weakPhonemeFromStats`/`dedupeWeakHints`）；
+- 回归：Rust 118 项测试（新增 `phonemes` 模块单测 6 项 + 朗读音素评分/聚合用例 2 项）+ 前端 44 项（新增 `src/lib/phonemes.test.ts` 5 项）全绿，`cargo test`、`pnpm test`、`pnpm typecheck`、`pnpm build` 通过。
+
 **M26：完整流式 ASR（逐段增量转写与实时回显）。**
 
 M26 新增并验收：
@@ -339,16 +350,16 @@ Janus/
 ## 当前边界
 
 - 单词学习（6 本内置词书、随机/自定义选词、每日学习数量（复习优先、余量新学）、难度自适应 SRS、复习队列、评分、生词本）、句子（主动回忆、对/错事件）、听力（播放/变速/逐句循环/听写）、朗读（录音、离线 ASR、逐词反馈）与 AI 对话（场景对话、异步纠错、语音输入）已形成完整学习闭环；
-- AI 对话依赖用户自备 OpenAI 兼容服务（Base URL / API Key / 模型，仅存本地数据库），TTS 与流式链路已落地（M22），词级发音评分已落地（M23），音素级发音评分（音素/韵律）仍为规划；
+- AI 对话依赖用户自备 OpenAI 兼容服务（Base URL / API Key / 模型，仅存本地数据库），TTS 与流式链路已落地（M22），词级发音评分（M23）与音素级发音评分（M27：词典/启发式音素展开 + 词级置信度映射 + 薄弱音素聚合，重音提示来自词典、不伪造语调）已落地；
 - 听力：内置 Windows 离线 TTS 生成的种子语料，并支持导入真实音频（MP3/M4A/WAV/FLAC/OGG，自动切句、逐句播放与听写）；
 - 不包含静态伪造评分或模拟 AI 数据；AI 密钥只存本地数据库，不进前端构建；
 - 版本与更新：更新检查基于 GitHub Releases（`xlcblues/janus`），需要联网；无新版、网络失败或平台不支持均有明确中文降级提示；
 - 发布产物：NSIS 安装程序已产出（当前用户安装、简体中文），尚未代码签名，干净机器安装/卸载/升级 E2E 与商店/官网发布留待 M11；
 - 学习数据本地保存、可导出、可清除（清除前自动备份）、可删除单个单词的学习记录（重置为新词）。
 
-## 下一步：M26（已完成）
+## 下一步：M28（进行中）
 
-M26 完整流式 ASR（逐段增量转写与实时回显：录音中按 800ms 轮询部分转写、最长前缀重叠去重、输入框上方实时回显，停止后以全量转写收敛）已完成；剩余：音素级发音评分（音素/韵律对齐）、学习数据云同步接口与打包发布 v1.0.0（Windows 代码签名、干净机器安装/升级/回滚专项验证与发布检查清单）。
+M27 音素级发音评分（音素/韵律对齐）已完成；剩余：学习数据云同步接口（M28）与打包发布 v1.0.0（M29：版本号统一 1.0.0、NSIS 安装器与 GitHub Releases 发布检查清单）。
 
 ## 设计边界
 
@@ -359,5 +370,5 @@ M26 完整流式 ASR（逐段增量转写与实时回显：录音中按 800ms �
 
 ## 验证状态
 
-截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 111 项 + 前端 39 项）。
+截至 2026-11-30，`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo check --examples --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml` 均通过（Rust 118 项 + 前端 44 项）。
 

@@ -1,4 +1,5 @@
 mod asr;
+mod phonemes;
 mod audio_import;
 mod db;
 mod llm;
@@ -1197,3 +1198,4 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Janus");
 }
+

@@ -312,10 +312,46 @@ describe("WordsPage", () => {
     const stats = document.querySelector(".learning-heading-stats");
     expect(stats?.textContent).toContain("10");
     expect(stats?.textContent).toContain("每日学习");
+    expect(stats?.textContent).toContain("需复习");
+    expect(stats?.textContent).toContain("需新学");
     expect(stats?.textContent).toContain("0");
     expect(stats?.textContent).toContain("已完成");
     expect(screen.queryByText(/到期/)).not.toBeInTheDocument();
     expect(screen.queryByText(/已掌握/)).not.toBeInTheDocument();
     expect(screen.queryByText(/新词/)).not.toBeInTheDocument();
+  });
+
+  it("shows remaining review/new counts that decrease as cards are completed", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({ id: 1, word: "alpha", stage: "reviewing" }),
+        makeCard({ id: 2, word: "beta", stage: "new" }),
+      ]),
+    );
+    vi.mocked(api.answerWord).mockImplementation(async (id: number) =>
+      makeCard({
+        id,
+        word: id === 1 ? "alpha" : "beta",
+        stage: id === 1 ? "reviewing" : "learning",
+        interval_days: 2,
+      }),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    await screen.findByText("alpha");
+    const stats = document.querySelector(".learning-heading-stats");
+    expect(stats?.textContent).toMatch(/1\s*需复习/);
+    expect(stats?.textContent).toMatch(/1\s*需新学/);
+    // 完成复习卡 alpha：需复习减为 0，需新学仍为 1
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    await screen.findByText("beta");
+    const statsAfterReview = document.querySelector(".learning-heading-stats");
+    expect(statsAfterReview?.textContent).toMatch(/0\s*需复习/);
+    expect(statsAfterReview?.textContent).toMatch(/1\s*需新学/);
+    // 完成新卡 beta：需新学减为 0
+    fireEvent.click(screen.getByRole("button", { name: /认识/ }));
+    await screen.findByText(/复习队列已清空/);
+    const statsAfterNew = document.querySelector(".learning-heading-stats");
+    expect(statsAfterNew?.textContent).toMatch(/0\s*需复习/);
+    expect(statsAfterNew?.textContent).toMatch(/0\s*需新学/);
   });
 });

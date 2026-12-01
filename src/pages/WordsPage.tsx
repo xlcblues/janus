@@ -192,6 +192,10 @@ export function WordsPage({ onNotify }: WordsPageProps) {
     }
   };
 
+  // 剩余需复习 / 需新学：直接从当前队列实时统计，答完一张（非重学）自动减少。
+  const remainingReview = queue.filter((card) => card.stage !== "new").length;
+  const remainingNew = queue.filter((card) => card.stage === "new").length;
+
   const progress = { total: done + queue.length, current: Math.min(done + 1, done + queue.length) };
   const progressPercent = progress.total > 0 ? (progress.current / progress.total) * 100 : 0;
 
@@ -206,6 +210,12 @@ export function WordsPage({ onNotify }: WordsPageProps) {
         <div className="learning-heading-stats">
           {learningConfig ? (
             <span><b>{learningConfig.daily_total}</b> 每日学习</span>
+          ) : null}
+          {dailyQueue ? (
+            <span><b>{remainingReview}</b> 需复习</span>
+          ) : null}
+          {dailyQueue ? (
+            <span><b>{remainingNew}</b> 需新学</span>
           ) : null}
           {dailyQueue ? (
             <span><b>{dailyQueue.completed_today}</b> 已完成</span>

@@ -203,16 +203,18 @@ export function CustomWordbookPanel({ wordbooks, onRefresh, onNotify }: CustomWo
             </div>
             <div className="field">
               <span>难度系数</span>
-              <input
-                type="number"
-                min={0.5}
-                max={2}
-                step={0.1}
-                value={form.difficulty}
-                onChange={(event) => updateForm({ difficulty: Number(event.target.value) })}
-                aria-label="难度系数"
-              />
-              <small>0.5–2.0</small>
+              <div className="field-input-wrap">
+                <input
+                  type="number"
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  value={form.difficulty}
+                  onChange={(event) => updateForm({ difficulty: Number(event.target.value) })}
+                  aria-label="难度系数"
+                />
+                <small>0.5–2.0</small>
+              </div>
             </div>
           </div>
           <div className="field custom-book-desc-field">

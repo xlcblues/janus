@@ -2527,6 +2527,7 @@
   font: 500 9px/14px var(--font-mono);
 }
 
+
 /* ---- 设置页 ---- */
 
 .settings-grid {
@@ -2538,6 +2539,25 @@
 .settings-panel {
   display: flex;
   flex-direction: column;
+}
+
+.settings-panel .panel-heading {
+  gap: 8px;
+}
+
+.settings-panel .panel-heading span {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--fill-soft);
+  color: var(--text-3);
+  font: 500 9px/14px var(--font-mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .settings-panel-body {
@@ -2554,6 +2574,15 @@
   line-height: 18px;
 }
 
+.settings-hint code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--fill-soft);
+  color: var(--text-2);
+  font: 500 10px/16px var(--font-mono);
+}
+
 .settings-toggle {
   display: flex;
   align-items: center;
@@ -2562,17 +2591,33 @@
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.settings-toggle:hover {
+  color: var(--accent-ink);
 }
 
 .settings-toggle input {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.settings-toggle input:active {
+  transform: scale(.88);
+}
+
+.settings-toggle:has(input:disabled) {
+  opacity: .55;
+  cursor: default;
 }
 
 .settings-fields {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
 }
 
@@ -2583,6 +2628,12 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--bg);
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.settings-fields .field:focus-within {
+  border-color: var(--accent-border);
+  background: var(--bg-raised);
 }
 
 .settings-fields .field > span {
@@ -2591,16 +2642,52 @@
   white-space: nowrap;
 }
 
-.settings-fields .field input {
+.settings-fields .field input,
+.settings-fields .field select {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-h);
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: 500 12px/20px var(--font-mono);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.settings-fields .field input:hover,
+.settings-fields .field select:hover {
+  border-color: var(--accent-border);
+}
+
+.settings-fields .field input:focus,
+.settings-fields .field select:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.settings-fields .field input::placeholder {
+  color: var(--text-3);
+}
+
+.settings-fields .field .field-input-wrap input {
   padding-right: 44px;
 }
 
-.settings-fields .field small {
+.field-input-wrap {
+  position: relative;
+}
+
+.field-input-wrap small {
   position: absolute;
+  top: 50%;
   right: 12px;
-  bottom: 22px;
+  transform: translateY(-50%);
   color: var(--text-3);
-  font: 500 9px/14px var(--font-mono);
+  font: 500 10px/14px var(--font-mono);
+  pointer-events: none;
 }
 
 .settings-time-row {
@@ -2639,12 +2726,24 @@
 .mic-select-row select {
   width: 100%;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font: 500 12px/20px var(--font-mono);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.mic-select-row select:hover {
+  border-color: var(--accent-border);
+}
+
+.mic-select-row select:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .settings-mic-hint {
@@ -2653,6 +2752,7 @@
   font-size: 11px;
   line-height: 18px;
 }
+
 .settings-about-row {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
@@ -2686,15 +2786,30 @@
 }
 
 .settings-update-ok {
-  color: var(--accent-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--success);
   font-size: 12px;
   font-weight: 600;
+}
+
+.settings-update-ok::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
 
 .download-status {
   display: grid;
   gap: 6px;
   margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
 }
 
 .download-progress {
@@ -2730,17 +2845,25 @@
 .sync-form-row select {
   width: 100%;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font: 500 12px/20px var(--font-mono);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.sync-form-row input:hover,
+.sync-form-row select:hover {
+  border-color: var(--accent-border);
 }
 
 .sync-form-row input:focus,
 .sync-form-row select:focus {
-  border-color: var(--accent);
+  border-color: var(--focus);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
@@ -2773,42 +2896,42 @@
 }
 
 .sync-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text);
   font-weight: 600;
+}
+
+.sync-status-row::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
 }
 
 .sync-result-box.sync-ok .sync-status-row {
   color: var(--success);
 }
 
+.sync-result-box.sync-ok .sync-status-row::before {
+  background: var(--success);
+}
+
 .sync-result-box.sync-err .sync-status-row {
   color: var(--danger);
+}
+
+.sync-result-box.sync-err .sync-status-row::before {
+  background: var(--danger);
 }
 
 .sync-backup-hint {
   color: var(--text-3);
   font: 500 10px/16px var(--font-mono);
   overflow-wrap: anywhere;
-}
-
-
-
-@media (max-width: 1180px) {
-  .analytics-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .mistake-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 /* ---- M9 词书与每日计划 ---- */
@@ -2852,7 +2975,7 @@
 
 .wordbook-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 8px;
 }
 
@@ -2865,12 +2988,33 @@
   border-radius: var(--radius-card);
   background: var(--bg);
   cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+
+.wordbook-option:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.wordbook-option:has(input:checked) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.wordbook-option:has(input:disabled) {
+  opacity: .55;
+  cursor: default;
+}
+
+.wordbook-option:active {
+  transform: scale(.99);
 }
 
 .wordbook-option input {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .wordbook-option-title {
@@ -2883,6 +3027,7 @@
   margin-left: auto;
   color: var(--text-3);
   font: 500 10px/14px var(--font-mono);
+  white-space: nowrap;
 }
 
 .selection-mode-row {
@@ -2898,6 +3043,48 @@
   font-weight: 600;
 }
 
+.settings-radio-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--fill-soft);
+}
+
+.settings-radio-group .settings-toggle {
+  gap: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-weight: 500;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.settings-radio-group .settings-toggle:hover {
+  color: var(--text);
+}
+
+.settings-radio-group .settings-toggle:has(input:checked) {
+  color: var(--accent-ink);
+  background: var(--bg-raised);
+  box-shadow: 0 1px 3px rgba(35, 30, 48, 0.12);
+}
+
+.settings-radio-group .settings-toggle input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.settings-radio-group .settings-toggle:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 .custom-word-panel {
   display: flex;
   flex-direction: column;
@@ -2906,7 +3093,7 @@
 
 .custom-word-scroll {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 6px;
   max-height: 220px;
   overflow-y: auto;
@@ -2923,6 +3110,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-control);
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
 }
 
 .custom-word-item:hover {
@@ -2933,6 +3121,7 @@
   width: 14px;
   height: 14px;
   accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .custom-word-item span {
@@ -2948,24 +3137,6 @@
   font-size: 10px;
 }
 
-@media (max-width: 1180px) {
-  .wordbook-grid,
-  .custom-word-scroll {
-
-.settings-fields .field select {
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.settings-fields .field input[type="number"] {
-  padding-right: 44px;
-}
 /* ---- M21 自定义词书导入与管理 ---- */
 
 .custom-book-list {
@@ -2982,6 +3153,12 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--bg);
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.custom-book-item:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-raised);
 }
 
 .custom-book-info {
@@ -3067,12 +3244,24 @@
 .custom-book-import-row select {
   width: 100%;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font: 500 12px/20px var(--font-mono);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.custom-book-import-row select:hover {
+  border-color: var(--accent-border);
+}
+
+.custom-book-import-row select:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .custom-book-import-text {
@@ -3080,22 +3269,39 @@
   min-height: 110px;
   resize: vertical;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--bg);
   color: var(--text);
   font: 500 12px/20px var(--font-mono);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.custom-book-import-text:hover {
+  border-color: var(--accent-border);
 }
 
 .custom-book-import-text:focus {
-  border-color: var(--accent-border);
-  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .custom-book-import-summary {
-  color: var(--accent-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--success);
   font-size: 12px;
   font-weight: 600;
+}
+
+.custom-book-import-summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
 
 .custom-book-import-errors {
@@ -3112,9 +3318,26 @@
   font-size: 11px;
   line-height: 18px;
 }
+
+@media (max-width: 1180px) {
+  .analytics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mistake-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .wordbook-grid,
+  .custom-word-scroll {
     grid-template-columns: 1fr;
   }
 }
+
 
 /* ---- M23 pronunciation dimensions (SpeakingPage) ---- */
 .dimension-chips {

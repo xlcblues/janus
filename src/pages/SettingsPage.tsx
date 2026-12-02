@@ -339,26 +339,28 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             </div>
             <div className="selection-mode-row" role="radiogroup" aria-label="选词方式">
               <span className="settings-subtitle">选词方式</span>
-              <label className="settings-toggle">
-                <input
-                  type="radio"
-                  name="selection-mode"
-                  value="random"
-                  checked={learningConfig.selection_mode === "random"}
-                  onChange={() => updateLearning({ selection_mode: "random" })}
-                />
-                <span>随机选词</span>
-              </label>
-              <label className="settings-toggle">
-                <input
-                  type="radio"
-                  name="selection-mode"
-                  value="custom"
-                  checked={learningConfig.selection_mode === "custom"}
-                  onChange={() => updateLearning({ selection_mode: "custom" })}
-                />
-                <span>自定义选词</span>
-              </label>
+              <div className="settings-radio-group">
+                <label className="settings-toggle">
+                  <input
+                    type="radio"
+                    name="selection-mode"
+                    value="random"
+                    checked={learningConfig.selection_mode === "random"}
+                    onChange={() => updateLearning({ selection_mode: "random" })}
+                  />
+                  <span>随机选词</span>
+                </label>
+                <label className="settings-toggle">
+                  <input
+                    type="radio"
+                    name="selection-mode"
+                    value="custom"
+                    checked={learningConfig.selection_mode === "custom"}
+                    onChange={() => updateLearning({ selection_mode: "custom" })}
+                  />
+                  <span>自定义选词</span>
+                </label>
+              </div>
             </div>
             {learningConfig.selection_mode === "custom" ? (
               <div className="custom-word-panel">
@@ -385,15 +387,17 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             <div className="settings-fields">
               <div className="field">
                 <span>每日学习数量</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  value={learningConfig.daily_total}
-                  onChange={(event) => updateLearning({ daily_total: Number(event.target.value) })}
-                  aria-label="每日学习数量"
-                />
-                <small>个</small>
+                <div className="field-input-wrap">
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={learningConfig.daily_total}
+                    onChange={(event) => updateLearning({ daily_total: Number(event.target.value) })}
+                    aria-label="每日学习数量"
+                  />
+                  <small>个</small>
+                </div>
               </div>
             </div>
           </div>

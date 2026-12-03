@@ -9,3 +9,4 @@ src-tauri/models/
 .libclang/
 ._ielts_data/
 ._prof_data/
+._dict_data/

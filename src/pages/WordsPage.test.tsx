@@ -10,6 +10,8 @@ function makeCard(over: Partial<WordCard> & { id: number; word: string }): WordC
     meaning: "测试释义",
     example_en: "Test sentence.",
     example_zh: "测试例句。",
+    pos: "",
+    senses: "[]",
     stage: "learning",
     interval_days: 1,
     due_at: 0,

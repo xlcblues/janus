@@ -11,6 +11,8 @@ export interface WordCard {
   meaning: string;
   example_en: string;
   example_zh: string;
+  pos: string;
+  senses: string;
   stage: string;
   interval_days: number;
   due_at: number;

@@ -7,7 +7,7 @@ use crate::seed_audio::{wav_duration_ms, SEED_CLIPS};
 use crate::seed_words::BOOKS as SEED_BOOKS;
 use crate::phonemes::{self, PhonemeFeedback, WeakPhoneme};
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS words (
@@ -291,6 +291,11 @@ ALTER TABLE speaking_attempts ADD COLUMN phoneme_detail TEXT NOT NULL DEFAULT ''
 ALTER TABLE speaking_attempts ADD COLUMN phoneme_percent INTEGER NOT NULL DEFAULT 0;
 "#;
 
+const MIGRATION_12: &str = r#"
+ALTER TABLE words ADD COLUMN pos TEXT NOT NULL DEFAULT '';
+ALTER TABLE words ADD COLUMN senses TEXT NOT NULL DEFAULT '[]';
+"#;
+
 #[derive(Debug)]
 pub enum AppError {
     Sqlite(rusqlite::Error),
@@ -362,6 +367,8 @@ pub struct WordCard {
     pub meaning: String,
     pub example_en: String,
     pub example_zh: String,
+    pub pos: String,
+    pub senses: String,
     pub stage: String,
     pub interval_days: i64,
     pub due_at: i64,
@@ -739,6 +746,12 @@ fn migrate(conn: &mut Connection) -> SqliteResult<()> {
         tx.execute_batch("PRAGMA user_version = 11;")?;
         tx.commit()?;
     }
+    if version < 12 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_12)?;
+        tx.execute_batch("PRAGMA user_version = 12;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -799,15 +812,24 @@ pub fn ensure_wordbook_seed(conn: &mut Connection) -> Result<(), AppError> {
                 )
                 .optional()?;
             let word_id: i64 = match existing_word {
-                Some(id) => id,
+                Some(id) => {
+                    // 老版本已入库的种子词补上词性与多义数据（新库在插入时已写入）。
+                    tx.execute(
+                        "UPDATE words SET pos = ?2, senses = ?3 WHERE id = ?1 AND pos = ''",
+                        params![id, seed.pos, seed.senses],
+                    )?;
+                    id
+                }
                 None => {
                     tx.execute(
-                        "INSERT INTO words (word, phonetic, meaning, example_en, example_zh, level, lang, difficulty)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'en', ?7)",
+                        "INSERT INTO words (word, phonetic, meaning, pos, senses, example_en, example_zh, level, lang, difficulty)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'en', ?9)",
                         params![
                             seed.word,
                             seed.phonetic,
                             seed.meaning,
+                            seed.pos,
+                            seed.senses,
                             seed.example_en,
                             seed.example_zh,
                             book.level,
@@ -909,18 +931,18 @@ pub fn ensure_wordbook_seed(conn: &mut Connection) -> Result<(), AppError> {
 
 fn word_card_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<WordCard> {
     let id: i64 = row.get(0)?;
-    let difficulty: f64 = row.get(9)?;
-    let known_streak: i64 = row.get(12)?;
+    let difficulty: f64 = row.get(11)?;
+    let known_streak: i64 = row.get(14)?;
     let current = SrsState {
-        stage: row.get(6)?,
-        interval_days: row.get(7)?,
-        ease: row.get(13)?,
-        repetitions: row.get(14)?,
-        lapses: row.get(15)?,
-        due_at: row.get(8)?,
+        stage: row.get(8)?,
+        interval_days: row.get(9)?,
+        ease: row.get(15)?,
+        repetitions: row.get(16)?,
+        lapses: row.get(17)?,
+        due_at: row.get(10)?,
         difficulty,
         introduced_at: None,
-        mastered_at: row.get(10)?,
+        mastered_at: row.get(12)?,
         known_streak,
     };
     let preview = srs_preview_for(&current, id);
@@ -931,12 +953,14 @@ fn word_card_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<WordCard> {
         meaning: row.get(3)?,
         example_en: row.get(4)?,
         example_zh: row.get(5)?,
+        pos: row.get(6)?,
+        senses: row.get(7)?,
         stage: current.stage.clone(),
         interval_days: current.interval_days,
         due_at: current.due_at,
         difficulty: current.difficulty,
         mastered_at: current.mastered_at,
-        in_vocabulary: row.get::<_, i64>(11)? != 0,
+        in_vocabulary: row.get::<_, i64>(13)? != 0,
         known_streak,
         preview,
     })
@@ -944,6 +968,7 @@ fn word_card_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<WordCard> {
 
 const WORD_CARD_SELECT: &str = "
 SELECT w.id, w.word, w.phonetic, w.meaning, w.example_en, w.example_zh,
+       w.pos, w.senses,
        s.stage, s.interval_days, s.due_at, s.difficulty, s.mastered_at,
        EXISTS(SELECT 1 FROM vocabulary v WHERE v.word_id = w.id) AS in_vocabulary,
        s.known_streak, s.ease, s.repetitions, s.lapses
@@ -1253,8 +1278,8 @@ pub fn import_words_to_wordbook(
             Some(id) => id,
             None => {
                 tx.execute(
-                    "INSERT INTO words (word, phonetic, meaning, example_en, example_zh, level, lang, difficulty)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'en', ?7)",
+                    "INSERT INTO words (word, phonetic, meaning, pos, senses, example_en, example_zh, level, lang, difficulty)
+                     VALUES (?1, ?2, ?3, '', '[]', ?4, ?5, ?6, 'en', ?7)",
                     params![
                         word,
                         entry.phonetic.trim(),
@@ -4438,7 +4463,7 @@ mod tests {
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            11
+            12
         );
         // M27: correctly-read words expand into phonemes with stress; the
         // parent word's confidence is mapped onto each phoneme.

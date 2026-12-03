@@ -51,6 +51,25 @@ function nextReviewText(card: WordCard): string {
   return `${card.interval_days} 天后复习`;
 }
 
+type WordSense = { pos: string; meaning: string; example_en: string; example_zh: string };
+
+/** 解析后端返回的额外义项 JSON（含词性/释义/例句）。 */
+function parseSenses(json: string): WordSense[] {
+  if (!json) return [];
+  try {
+    const data: unknown = JSON.parse(json);
+    if (!Array.isArray(data)) return [];
+    return data.filter(
+      (item): item is WordSense =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as WordSense).meaning === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function WordsPage({ onNotify }: WordsPageProps) {
   const [dailyQueue, setDailyQueue] = useState<DailyQueue | null>(null);
   const [wordbooks, setWordbooks] = useState<Wordbook[]>([]);
@@ -273,7 +292,22 @@ export function WordsPage({ onNotify }: WordsPageProps) {
                 </span>
                 <span className="word-face word-back">
                   <span className="word-flag">释义与例句</span>
-                  <span className="word-meaning">{current.meaning}</span>
+                  <span className="word-meaning">
+                    {current.pos ? <em className="word-pos">{current.pos}</em> : null}
+                    <span>{current.meaning}</span>
+                  </span>
+                  {parseSenses(current.senses).map((sense, index) => (
+                    <span className="word-sense" key={`${sense.pos}-${index}`}>
+                      {sense.pos ? <em className="word-pos">{sense.pos}</em> : null}
+                      <span className="word-sense-meaning">{sense.meaning}</span>
+                      {sense.example_en ? (
+                        <span className="word-sense-example">
+                          <b>{sense.example_en}</b>
+                          <span>{sense.example_zh}</span>
+                        </span>
+                      ) : null}
+                    </span>
+                  ))}
                   <span className="word-example">
                     <b>{current.example_en}</b>
                     <span>{current.example_zh}</span>

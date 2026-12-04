@@ -1952,6 +1952,7 @@ dependencies = [
  "tauri-plugin-notification",
  "ureq",
  "whisper-rs",
+ "winreg",
 ]
 
 [[package]]

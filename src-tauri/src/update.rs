@@ -20,6 +20,11 @@ use std::path::Path;
 use std::time::Duration;
 use tauri::Emitter;
 
+#[cfg(target_os = "windows")]
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+#[cfg(target_os = "windows")]
+use winreg::RegKey;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,
@@ -125,14 +130,105 @@ pub fn resolve_update(current: &str, release: &ReleaseInfo) -> UpdateCheck {
     }
 }
 
+/// 规范化 Windows 注册表 ProxyServer 为 ureq 可用的 http://host:port 形式。
+///
+/// 支持常见写法：
+/// - 127.0.0.1:7890（所有协议共用）
+/// - http=127.0.0.1:7890;https=127.0.0.1:7890（按协议区分）
+/// - 可带 <local> 等绕过标记，直接忽略。
+pub fn parse_proxy_server_string(server: &str) -> Option<String> {
+    let mut selected: Option<String> = None;
+    for part in server.split(';') {
+        let part = part.trim();
+        if part.is_empty() || part.eq_ignore_ascii_case("<local>") {
+            continue;
+        }
+        let (scheme, value) = match part.split_once('=') {
+            Some((scheme, value)) => (scheme.trim(), value.trim()),
+            None => ("", part),
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let lower = scheme.to_ascii_lowercase();
+        if lower == "http" || lower == "https" {
+            selected = Some(value.to_string());
+            break;
+        }
+        // 无协议前缀的简单形式，仅在没有明确协议条目时使用。
+        if scheme.is_empty() && selected.is_none() {
+            selected = Some(value.to_string());
+        }
+    }
+    selected.map(|value| {
+        if value.contains("://") {
+            value
+        } else {
+            format!("http://{value}")
+        }
+    })
+}
+
+/// 探测系统代理：优先环境变量，其次 Windows 注册表系统代理。
+///
+/// 浏览器会自动读取系统代理，而桌面应用的内置 HTTP 客户端不会，
+/// 因此 VPN 处于“系统代理 / PAC”模式时应用直连 GitHub 会失败。
+pub fn system_proxy_url() -> Option<String> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let settings = hkcu
+            .open_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+                KEY_READ,
+            )
+            .ok()?;
+        let enabled: u32 = settings.get_value("ProxyEnable").unwrap_or(0);
+        if enabled != 1 {
+            return None;
+        }
+        let server: String = settings.get_value("ProxyServer").ok()?;
+        return parse_proxy_server_string(&server);
+    }
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
+/// 构建带显式超时的 HTTP 客户端；探测到系统代理时自动使用。
+fn build_agent(connect: u64, read: u64, write: u64) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(connect))
+        .timeout_read(Duration::from_secs(read))
+        .timeout_write(Duration::from_secs(write));
+    if let Some(proxy) = system_proxy_url() {
+        if proxy.starts_with("http://") || proxy.starts_with("https://") {
+            if let Ok(proxy) = ureq::Proxy::new(&proxy) {
+                builder = builder.proxy(proxy);
+            }
+        }
+    }
+    builder.build()
+}
+
 /// 查询 GitHub Releases 最新版本。失败时返回用户可理解的中文提示。
 pub fn check_for_update(current: &str, repo: &str) -> Result<UpdateCheck, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(15))
-        .timeout_write(Duration::from_secs(15))
-        .build();
+    let agent = build_agent(8, 15, 15);
     let body = agent
         .get(&url)
         .set("User-Agent", &format!("Janus/{current}"))
@@ -170,11 +266,7 @@ pub fn download_installer(
     let file_path = downloads_dir.join(&file_name);
     let _ = std::fs::remove_file(&file_path);
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(300))
-        .timeout_write(Duration::from_secs(300))
-        .build();
+    let agent = build_agent(8, 300, 300);
     let mut response = agent
         .get(url)
         .set("User-Agent", "Janus-Updater")
@@ -259,6 +351,41 @@ pub fn install_downloaded(app: &tauri::AppHandle, file_path: &str) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_proxy_server_string_supports_simple_form() {
+        assert_eq!(
+            parse_proxy_server_string("127.0.0.1:7890"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_proxy_server_string_prefers_explicit_entries() {
+        assert_eq!(
+            parse_proxy_server_string("http=127.0.0.1:7890;https=127.0.0.1:7891;<local>"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
+            parse_proxy_server_string("https=127.0.0.1:7891;http=127.0.0.1:7890"),
+            Some("http://127.0.0.1:7891".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_proxy_server_string_keeps_existing_scheme() {
+        assert_eq!(
+            parse_proxy_server_string("https://user:pass@127.0.0.1:7890"),
+            Some("https://user:pass@127.0.0.1:7890".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_proxy_server_string_empty_or_local_only_is_none() {
+        assert_eq!(parse_proxy_server_string(""), None);
+        assert_eq!(parse_proxy_server_string("<local>"), None);
+        assert_eq!(parse_proxy_server_string(";;;<local>;;"), None);
+    }
 
     #[test]
     fn parse_version_strips_prefix_and_splits() {

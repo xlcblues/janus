@@ -1,6 +1,6 @@
 [package]
 name = "janus"
-version = "1.1.9"
+version = "1.1.10"
 description = "Janus desktop language learning workspace"
 authors = ["Janus"]
 edition = "2021"
@@ -19,6 +19,7 @@ serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 whisper-rs = "0.16"
 ureq = { version = "2", features = ["json"] }
+winreg = "0.56"
 tauri-plugin-notification = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "flac", "ogg", "vorbis", "wav", "isomp4", "pcm"] }

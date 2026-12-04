@@ -197,3 +197,55 @@
     background: var(--surface-glass-strong-fallback);
   }
 }
+
+/* 清除学习数据时的全屏等待遮罩：拦截一切操作，防止数据竞争。 */
+.data-clearing-overlay {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--overlay);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  animation: overlay-in var(--dur-fast) var(--ease-out);
+  cursor: wait;
+}
+
+.data-clearing-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 360px;
+  padding: 28px 40px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-window);
+  background: var(--surface-glass-strong);
+  box-shadow: var(--shadow-2);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  text-align: center;
+}
+
+.data-clearing-box .spin {
+  color: var(--accent-ink);
+}
+
+.data-clearing-box b {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.data-clearing-box span {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .data-clearing-box {
+    background: var(--surface-glass-strong-fallback);
+  }
+}

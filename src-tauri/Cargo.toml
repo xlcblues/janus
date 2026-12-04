@@ -1,6 +1,6 @@
 [package]
 name = "janus"
-version = "1.1.7"
+version = "1.1.8"
 description = "Janus desktop language learning workspace"
 authors = ["Janus"]
 edition = "2021"

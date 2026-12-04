@@ -260,7 +260,8 @@ fn export_data(state: tauri::State<'_, AppState>) -> Result<db::ExportResult, St
 }
 
 #[tauri::command]
-fn clear_learning_data(state: tauri::State<'_, AppState>) -> Result<db::ClearResult, String> {
+async fn clear_learning_data(state: tauri::State<'_, AppState>) -> Result<db::ClearResult, String> {
+    // 异步执行：备份 + 重置本地数据可能耗时数秒，避免长时间占用 IPC 线程。
     with_db_write(state.inner(), |conn| {
         db::clear_learning_data(conn, &state.inner().data_dir)
     })

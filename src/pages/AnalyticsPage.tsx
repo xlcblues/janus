@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ChartNoAxesCombined,
   Download,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -206,6 +207,7 @@ export function AnalyticsPage({ onNotify }: AnalyticsPageProps) {
   const [mistakeBook, setMistakeBook] = useState<MistakeBook>(emptyMistakeBook);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -247,6 +249,7 @@ export function AnalyticsPage({ onNotify }: AnalyticsPageProps) {
     );
     if (!confirmed) return;
     setBusy(true);
+    setClearing(true);
     try {
       const result = await api.clearLearningData();
       onNotify(`已重置学习数据，备份保存在 ${result.backup_path}`);
@@ -255,6 +258,7 @@ export function AnalyticsPage({ onNotify }: AnalyticsPageProps) {
       setNotice(toUserMessage(error));
     } finally {
       setBusy(false);
+      setClearing(false);
     }
   };
 
@@ -305,6 +309,16 @@ export function AnalyticsPage({ onNotify }: AnalyticsPageProps) {
           清除操作会先创建数据库备份再重置状态，避免误操作造成不可恢复的丢失。
         </p>
       </section>
+
+      {clearing ? (
+        <div className="data-clearing-overlay" role="status" aria-live="polite">
+          <div className="data-clearing-box">
+            <Loader2 size={30} className="spin" />
+            <b>正在清除学习数据</b>
+            <span>正在备份并重置本地数据，请稍候，期间请勿进行其他操作…</span>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

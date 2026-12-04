@@ -380,4 +380,30 @@ describe("WordsPage", () => {
     expect(senses[0].textContent).toContain("登记；预订");
     expect(document.querySelectorAll(".word-sense .word-pos")).toHaveLength(1);
   });
+  it("merges same-pos extra senses under one part-of-speech label", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({
+          id: 1,
+          word: "cow",
+          pos: "n.",
+          meaning: "奶牛",
+          senses: JSON.stringify([
+            { pos: "n.", meaning: "母牛；母兽" },
+            { pos: "vt.", meaning: "恐吓；威胁" },
+          ]),
+        }),
+      ]),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    await screen.findByText("cow");
+    fireEvent.click(screen.getByRole("button", { name: /显示背面/ }));
+    // 同词性义项并入主释义行，n. 只显示一次；不同词性单独成组。
+    const meaningRow = document.querySelector(".word-meaning");
+    expect(meaningRow?.textContent).toContain("奶牛；母牛；母兽");
+    const senses = document.querySelectorAll(".word-sense");
+    expect(senses).toHaveLength(1);
+    expect(senses[0].textContent).toContain("恐吓；威胁");
+    expect(document.querySelectorAll(".word-pos")).toHaveLength(2); // n. + vt.
+  });
 });

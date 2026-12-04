@@ -88,6 +88,30 @@ function isRedundantSense(sense: WordSense, pos: string, meaning: string): boole
   return false;
 }
 
+type SenseGroup = { pos: string; items: WordSense[] };
+
+/** 按词性合并额外义项：与主释义同词性的并入主释义行，其余按词性分组，
+ *  确保每个词性标签只显示一次（同一词性下多个义项用分号连接）。 */
+function groupSenses(json: string, pos: string, meaning: string): {
+  mainExtras: WordSense[];
+  groups: SenseGroup[];
+} {
+  const mainExtras: WordSense[] = [];
+  const byPos = new Map<string, WordSense[]>();
+  for (const sense of parseSenses(json)) {
+    if (isRedundantSense(sense, pos, meaning)) continue;
+    if (sense.pos && sense.pos === pos) {
+      mainExtras.push(sense);
+    } else {
+      const key = sense.pos || "";
+      const list = byPos.get(key) ?? [];
+      list.push(sense);
+      byPos.set(key, list);
+    }
+  }
+  return { mainExtras, groups: [...byPos.entries()].map(([p, items]) => ({ pos: p, items })) };
+}
+
 
 export function WordsPage({ onNotify }: WordsPageProps) {
   const [dailyQueue, setDailyQueue] = useState<DailyQueue | null>(null);
@@ -128,6 +152,7 @@ export function WordsPage({ onNotify }: WordsPageProps) {
   }, [refresh]);
 
   const current = queue[0] ?? null;
+  const senseGroups = current ? groupSenses(current.senses, current.pos, current.meaning) : null;
 
   const handleRating = async (rating: number) => {
     if (!current || busy) return;
@@ -313,20 +338,27 @@ export function WordsPage({ onNotify }: WordsPageProps) {
                   <span className="word-flag">释义与例句</span>
                   <span className="word-meaning">
                     {current.pos ? <em className="word-pos">{current.pos}</em> : null}
-                    <span>{current.meaning}</span>
+                    <span>
+                      {[current.meaning, ...(senseGroups?.mainExtras ?? []).map((sense) => sense.meaning)]
+                        .filter(Boolean)
+                        .join("；")}
+                    </span>
                   </span>
-                  {parseSenses(current.senses)
-                  .filter((sense) => !isRedundantSense(sense, current.pos, current.meaning))
-                  .map((sense, index) => (
-                    <span className="word-sense" key={`${sense.pos}-${index}`}>
-                      {sense.pos ? <em className="word-pos">{sense.pos}</em> : null}
-                      <span className="word-sense-meaning">{sense.meaning}</span>
-                      {sense.example_en ? (
-                        <span className="word-sense-example">
-                          <b>{sense.example_en}</b>
-                          <span>{sense.example_zh}</span>
-                        </span>
-                      ) : null}
+                  {(senseGroups?.groups ?? []).map((group, index) => (
+                    <span className="word-sense" key={`${group.pos}-${index}`}>
+                      {group.pos ? <em className="word-pos">{group.pos}</em> : null}
+                      <span className="word-sense-meaning">
+                        {group.items.map((sense) => sense.meaning).filter(Boolean).join("；")}
+                      </span>
+                      {(() => {
+                        const example = group.items.find((sense) => sense.example_en);
+                        return example ? (
+                          <span className="word-sense-example">
+                            <b>{example.example_en}</b>
+                            <span>{example.example_zh}</span>
+                          </span>
+                        ) : null;
+                      })()}
                     </span>
                   ))}
                   <span className="word-example">

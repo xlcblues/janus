@@ -374,11 +374,13 @@ describe("WordsPage", () => {
     render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
     await screen.findByText("book");
     fireEvent.click(screen.getByRole("button", { name: /显示背面/ }));
-    // 与主释义同词性且重叠的 n. 义项被过滤，仅保留 v. 额外义项。
+    // 与主释义同词性且重叠的 n. 义项被过滤，仅保留 v. 额外义项；
+    // 主释义行与额外义项组均使用同一 word-sense 结构。
     const senses = document.querySelectorAll(".word-sense");
-    expect(senses).toHaveLength(1);
-    expect(senses[0].textContent).toContain("登记；预订");
-    expect(document.querySelectorAll(".word-sense .word-pos")).toHaveLength(1);
+    expect(senses).toHaveLength(2);
+    expect(senses[0].textContent).toContain("书；书籍；帐簿");
+    expect(senses[1].textContent).toContain("登记；预订");
+    expect(document.querySelectorAll(".word-sense .word-pos")).toHaveLength(2);
   });
   it("merges same-pos extra senses under one part-of-speech label", async () => {
     vi.mocked(api.getDailyQueue).mockResolvedValue(
@@ -399,11 +401,10 @@ describe("WordsPage", () => {
     await screen.findByText("cow");
     fireEvent.click(screen.getByRole("button", { name: /显示背面/ }));
     // 同词性义项并入主释义行，n. 只显示一次；不同词性单独成组。
-    const meaningRow = document.querySelector(".word-meaning");
-    expect(meaningRow?.textContent).toContain("奶牛；母牛；母兽");
     const senses = document.querySelectorAll(".word-sense");
-    expect(senses).toHaveLength(1);
-    expect(senses[0].textContent).toContain("恐吓；威胁");
+    expect(senses).toHaveLength(2);
+    expect(senses[0].textContent).toContain("奶牛；母牛；母兽");
+    expect(senses[1].textContent).toContain("恐吓；威胁");
     expect(document.querySelectorAll(".word-pos")).toHaveLength(2); // n. + vt.
   });
 });

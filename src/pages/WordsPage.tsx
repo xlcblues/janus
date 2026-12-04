@@ -336,9 +336,9 @@ export function WordsPage({ onNotify }: WordsPageProps) {
                 </span>
                 <span className="word-face word-back">
                   <span className="word-flag">释义与例句</span>
-                  <span className="word-meaning">
+                  <span className="word-sense">
                     {current.pos ? <em className="word-pos">{current.pos}</em> : null}
-                    <span>
+                    <span className="word-sense-meaning">
                       {[current.meaning, ...(senseGroups?.mainExtras ?? []).map((sense) => sense.meaning)]
                         .filter(Boolean)
                         .join("；")}

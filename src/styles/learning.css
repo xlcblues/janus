@@ -212,18 +212,6 @@
   font: 500 15px/22px var(--font-mono);
 }
 
-.word-meaning {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  color: var(--text);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 30px;
-  letter-spacing: -.02em;
-  text-align: center;
-}
-
 .word-example {
   display: flex;
   flex-direction: column;

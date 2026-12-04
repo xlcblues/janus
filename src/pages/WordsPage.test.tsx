@@ -356,4 +356,28 @@ describe("WordsPage", () => {
     expect(statsAfterNew?.textContent).toMatch(/0\s*需复习/);
     expect(statsAfterNew?.textContent).toMatch(/0\s*需新学/);
   });
+  it("skips extra senses that duplicate the main meaning (same pos)", async () => {
+    vi.mocked(api.getDailyQueue).mockResolvedValue(
+      queue([
+        makeCard({
+          id: 1,
+          word: "book",
+          pos: "n.",
+          meaning: "书；书籍；帐簿",
+          senses: JSON.stringify([
+            { pos: "n.", meaning: "书", example_en: "I read a book.", example_zh: "我读了一本书。" },
+            { pos: "v.", meaning: "登记；预订", example_en: "Book a ticket.", example_zh: "订一张票。" },
+          ]),
+        }),
+      ]),
+    );
+    render(<WordsPage onNavigate={vi.fn()} onNotify={vi.fn()} />);
+    await screen.findByText("book");
+    fireEvent.click(screen.getByRole("button", { name: /显示背面/ }));
+    // 与主释义同词性且重叠的 n. 义项被过滤，仅保留 v. 额外义项。
+    const senses = document.querySelectorAll(".word-sense");
+    expect(senses).toHaveLength(1);
+    expect(senses[0].textContent).toContain("登记；预订");
+    expect(document.querySelectorAll(".word-sense .word-pos")).toHaveLength(1);
+  });
 });

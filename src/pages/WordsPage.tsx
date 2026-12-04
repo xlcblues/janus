@@ -70,6 +70,25 @@ function parseSenses(json: string): WordSense[] {
   }
 }
 
+/** 归一化释义：去首尾空白与分号、统一小写，用于义项重叠判断。 */
+function normalizeMeaning(text: string): string {
+  return text.trim().replace(/^[；\s]+|[；\s]+$/g, "").toLowerCase();
+}
+
+/** 判断额外义项是否与主释义冗余（同词性且释义重叠，应跳过）。 */
+function isRedundantSense(sense: WordSense, pos: string, meaning: string): boolean {
+  if (!pos || !sense.pos || sense.pos !== pos) return false;
+  const a = normalizeMeaning(meaning);
+  const b = normalizeMeaning(sense.meaning);
+  if (!a || !b) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  const firstA = a.split("；")[0];
+  const firstB = b.split("；")[0];
+  if (firstA && firstB && (a.includes(firstB) || b.includes(firstA))) return true;
+  return false;
+}
+
+
 export function WordsPage({ onNotify }: WordsPageProps) {
   const [dailyQueue, setDailyQueue] = useState<DailyQueue | null>(null);
   const [wordbooks, setWordbooks] = useState<Wordbook[]>([]);
@@ -296,7 +315,9 @@ export function WordsPage({ onNotify }: WordsPageProps) {
                     {current.pos ? <em className="word-pos">{current.pos}</em> : null}
                     <span>{current.meaning}</span>
                   </span>
-                  {parseSenses(current.senses).map((sense, index) => (
+                  {parseSenses(current.senses)
+                  .filter((sense) => !isRedundantSense(sense, current.pos, current.meaning))
+                  .map((sense, index) => (
                     <span className="word-sense" key={`${sense.pos}-${index}`}>
                       {sense.pos ? <em className="word-pos">{sense.pos}</em> : null}
                       <span className="word-sense-meaning">{sense.meaning}</span>

@@ -17,6 +17,7 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Emitter;
 
@@ -66,6 +67,18 @@ pub struct DownloadResult {
     pub file_path: String,
     pub asset_name: String,
     pub size_bytes: u64,
+}
+
+/// 全局更新任务锁：自动更新与手动更新共用同一把锁，保证同一时刻只有一个
+/// 下载/安装任务在运行，避免两个任务交替推送进度事件导致前端进度条来回抖动。
+static UPDATE_TASK_LOCK: Mutex<()> = Mutex::new(());
+
+/// 尝试获取更新任务锁；若已有任务正在进行则立即返回中文错误提示，
+/// 调用方（download_installer / install_downloaded）会据此快速失败。
+fn acquire_update_task_guard() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    UPDATE_TASK_LOCK
+        .try_lock()
+        .map_err(|_| "已有更新任务正在进行（自动更新或手动更新），请稍候再试。".to_string())
 }
 
 /// 把 "v1.2.3-beta.1" 这类版本串拆成数字段：去掉 v 前缀，
@@ -248,6 +261,7 @@ pub fn download_installer(
     url: &str,
     asset_name: &str,
 ) -> Result<DownloadResult, String> {
+    let _task_guard = acquire_update_task_guard()?;
     if !url.starts_with("https://") {
         return Err("下载地址无效，请重新检查更新。".to_string());
     }
@@ -323,6 +337,7 @@ pub fn download_installer(
 /// 启动已下载的安装包进行安装。Windows 下以静默模式（/S）直接运行 NSIS 安装器，
 /// 无需用户点击安装向导；短暂延迟后退出当前应用，避免安装器无法覆盖正在运行的程序。
 pub fn install_downloaded(app: &tauri::AppHandle, file_path: &str) -> Result<(), String> {
+    let _task_guard = acquire_update_task_guard()?;
     let path = Path::new(file_path);
     if !path.is_file() {
         return Err("安装包不存在或已被删除，请重新下载。".to_string());
@@ -515,5 +530,19 @@ mod tests {
     #[test]
     fn malformed_payload_is_reported() {
         assert!(parse_release_payload("not-json").is_err());
+    }
+
+    #[test]
+    fn update_task_lock_serializes_download_and_install() {
+        let guard = acquire_update_task_guard().expect("first acquisition succeeds");
+        assert!(
+            acquire_update_task_guard().is_err(),
+            "second acquisition must fail while the task lock is held"
+        );
+        drop(guard);
+        assert!(
+            acquire_update_task_guard().is_ok(),
+            "acquisition succeeds again after the guard is released"
+        );
     }
 }
